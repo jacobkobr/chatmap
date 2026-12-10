@@ -12,6 +12,8 @@ import { BookmarkEditor } from "./BookmarkEditor";
 import { ScanOffer } from "./ScanOffer";
 import { Tutorial } from "./Tutorial";
 import { ExportDialog } from "../export/ExportDialog";
+import { RailSearch } from "./RailSearch";
+import { queryTerms, matchesTerms, cycleIndex } from "./search";
 import { useBookmarks } from "./useBookmarks";
 import { seekVirtualized, turnKeyFor, turnOrdinals, dbg } from "./seek";
 import { activeThread, threadScope } from "../adapters/chatgptThread";
@@ -502,6 +504,11 @@ function railHeight(count: number): number {
 
 export function Minimap({ adapter, settings }: Props) {
   const [expanded, setExpanded] = useState(false);
+  // rail search: the query filters the markers down to matches, enter
+  // cycles through them. closing clears it.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCursor, setSearchCursor] = useState(-1);
   const [activeIdx, setActiveIdx] = useState(-1);
   const [hoverIdx, setHoverIdx] = useState(-1);
   const [editorIdx, setEditorIdx] = useState(-1);
@@ -578,16 +585,23 @@ export function Minimap({ adapter, settings }: Props) {
   const bookmarks = useBookmarks();
   const convId = useMemo(() => getConversationId(), [messages.length]);
 
+  const searchTerms = useMemo(() => queryTerms(searchQuery), [searchQuery]);
+
   const visible = useMemo(() => {
-    const base = messages.filter((m) => isMarkerVisible(m, settings));
-    if (!settings.bookmarksOnly) return base;
-    return base.filter((m) => {
-      const k = bookmarkKey(convId, m.domAnchor, m.chatgptMsgId);
-      if (k && bookmarks[k]) return true;
-      const legacy = legacyBookmarkKey(convId, m.domAnchor);
-      return !!(legacy && bookmarks[legacy]);
-    });
-  }, [messages, settings, bookmarks, convId]);
+    let base = messages.filter((m) => isMarkerVisible(m, settings));
+    if (settings.bookmarksOnly) {
+      base = base.filter((m) => {
+        const k = bookmarkKey(convId, m.domAnchor, m.chatgptMsgId);
+        if (k && bookmarks[k]) return true;
+        const legacy = legacyBookmarkKey(convId, m.domAnchor);
+        return !!(legacy && bookmarks[legacy]);
+      });
+    }
+    if (searchTerms.length > 0) {
+      base = base.filter((m) => matchesTerms(m, searchTerms));
+    }
+    return base;
+  }, [messages, settings, bookmarks, convId, searchTerms]);
 
   // resolve a bookmark for a message (or undefined). cheap to call from
   // the render loop since the lookup is O(1).
@@ -1615,7 +1629,39 @@ export function Minimap({ adapter, settings }: Props) {
   }
 
   function scheduleCollapse() {
+    // an open search keeps the rail out so the matches stay readable
+    if (searchOpen) return;
     collapseTimer.current = setTimeout(() => setExpanded(false), 300);
+  }
+
+  function changeSearch(q: string) {
+    setSearchQuery(q);
+    setSearchCursor(-1);
+    // marker indices refer to the filtered list, so drop anything pinned
+    // to an index from before the filter changed
+    setClickLockIdx(-1);
+    setNavCalloutIdx(-1);
+    setHoverIdx(-1);
+  }
+
+  function closeSearch() {
+    setSearchOpen(false);
+    changeSearch("");
+    scheduleCollapseAfterSearch();
+  }
+
+  // scheduleCollapse bails while search is open; this runs after the state
+  // flip so the rail tucks away once the search is gone
+  function scheduleCollapseAfterSearch() {
+    if (collapseTimer.current) clearTimeout(collapseTimer.current);
+    collapseTimer.current = setTimeout(() => setExpanded(false), 300);
+  }
+
+  function stepSearch(dir: 1 | -1) {
+    const next = cycleIndex(searchCursor, visible.length, dir);
+    if (next < 0) return;
+    setSearchCursor(next);
+    handleScrollTo(visible[next]);
   }
 
   // marker hover handlers — one preview at rail level, snaps text but
@@ -1743,15 +1789,27 @@ export function Minimap({ adapter, settings }: Props) {
         />
       )}
       <div
-      className={`rail${expanded ? " rail--expanded" : ""}`}
+      className={`rail${expanded || searchOpen ? " rail--expanded" : ""}`}
       style={{ height: `${height}px`, right: `${railRight}px` }}
       onMouseEnter={expand}
       onMouseLeave={scheduleCollapse}
       aria-label="conversation minimap"
       role="navigation"
     >
+      <RailSearch
+        open={searchOpen}
+        visible={expanded || searchOpen}
+        query={searchQuery}
+        matchCount={visible.length}
+        cursor={searchCursor}
+        onToggle={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+        onQueryChange={changeSearch}
+        onStep={stepSearch}
+        onClose={closeSearch}
+      />
+
       <button
-        className={`rail-arrow${expanded ? " rail-arrow--visible" : ""}`}
+        className={`rail-arrow${expanded || searchOpen ? " rail-arrow--visible" : ""}`}
         onClick={goUp}
         aria-label="previous message"
       >
@@ -1777,7 +1835,7 @@ export function Minimap({ adapter, settings }: Props) {
               topPercent={topPercent}
               settings={settings}
               active={isActive}
-              expanded={expanded}
+              expanded={expanded || searchOpen}
               streaming={isStreamingTick}
               unread={unreadIds.has(msg.id)}
               bookmark={bookmarkFor(msg)}
@@ -1860,7 +1918,7 @@ export function Minimap({ adapter, settings }: Props) {
       </div>
 
       <button
-        className={`rail-arrow${expanded ? " rail-arrow--visible" : ""}`}
+        className={`rail-arrow${expanded || searchOpen ? " rail-arrow--visible" : ""}`}
         onClick={goDown}
         aria-label="next message"
       >

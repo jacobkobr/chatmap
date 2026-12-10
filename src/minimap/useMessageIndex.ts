@@ -68,7 +68,8 @@ function buildRecords(
     // use adapter.getMessageText (targets prose/markdown container) for the
     // preview so we skip the surrounding role labels and reasoning chips,
     // then run a regex pass for anything that still leaks through.
-    const preview = cleanPreviewText(text).slice(0, PREVIEW_CHAR_LIMIT);
+    const cleaned = cleanPreviewText(text);
+    const preview = cleaned.slice(0, PREVIEW_CHAR_LIMIT);
 
     const rect = el.getBoundingClientRect();
     const orderStr = el.dataset.chatmapOrder;
@@ -85,6 +86,7 @@ function buildRecords(
       domAnchor,
       chatgptMsgId,
       order,
+      searchText: cleaned.toLowerCase(),
     };
   });
 }
@@ -232,7 +234,8 @@ export function useMessageIndex(
 
             for (const m of msgs) {
               const existing = liveByMsgId.get(m.id);
-              const preview = cleanPreviewText(m.text).slice(0, PREVIEW_CHAR_LIMIT);
+              const cleaned = cleanPreviewText(m.text);
+              const preview = cleaned.slice(0, PREVIEW_CHAR_LIMIT);
               accumulatedRef.current.set(m.id, {
                 id: m.id,
                 role: m.role,
@@ -246,6 +249,7 @@ export function useMessageIndex(
                 domAnchor: existing?.domAnchor,
                 order: m.order,
                 absorbedMsgIds: m.absorbedMsgIds,
+                searchText: cleaned.toLowerCase(),
               });
               // re-stamp the live element with the api id so subsequent dom
               // refreshes lookup by data-chatmap-id finds the right record.
@@ -350,6 +354,8 @@ export function useMessageIndex(
             fresh.fullTextLength = existing.fullTextLength;
             fresh.features = existing.features;
             fresh.role = existing.role;
+            // api text spans every absorbed part of a merged reply
+            fresh.searchText = existing.searchText ?? fresh.searchText;
           }
           accumulatedRef.current.delete(existingId);
         }

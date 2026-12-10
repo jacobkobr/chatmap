@@ -37,6 +37,9 @@ export interface ChatMessageRecord {
   // rendered as two conversation-turn-N elements but is one logical reply).
   // dedup uses this so both dom turns adopt the same canonical record.
   absorbedMsgIds?: string[];
+  // lowercased full message text for rail search. kept in memory only —
+  // cache-seeded records fall back to textPreview.
+  searchText?: string;
 }
 
 // minimal subset of ChatMessageRecord that survives serialization to
