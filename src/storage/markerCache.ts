@@ -1,8 +1,31 @@
 import type { CachedMarker, ConvCache } from "../shared/types";
-import { MARKER_CACHE_STORAGE_KEY } from "../shared/constants";
+import { MARKER_CACHE_STORAGE_KEY, BOOKMARKS_STORAGE_KEY } from "../shared/constants";
 import { isExtensionAlive } from "../shared/extensionContext";
 
 type CacheMap = Record<string, ConvCache>;
+
+// the cache holds message previews for every visited chat and shares the
+// 10mb chrome.storage.local quota with bookmarks — left unbounded it both
+// keeps chat snippets around forever and eventually makes bookmark saves
+// fail. keep the most recently used chats, plus any chat with bookmarks
+// (export reads their cached text).
+export const MAX_CACHED_CONVERSATIONS = 100;
+
+export function pruneCaches(
+  all: CacheMap,
+  keep: Set<string>,
+  max = MAX_CACHED_CONVERSATIONS
+): CacheMap {
+  const ids = Object.keys(all);
+  if (ids.length <= max) return all;
+  const evictable = ids
+    .filter((id) => !keep.has(id))
+    .sort((a, b) => all[a].lastUpdated - all[b].lastUpdated);
+  const excess = ids.length - max;
+  const out = { ...all };
+  for (const id of evictable.slice(0, excess)) delete out[id];
+  return out;
+}
 
 // load every cached conversation. used by the export flow to surface every
 // chat that has bookmarks, not just the currently-open one.
@@ -35,7 +58,7 @@ export async function saveCache(
 ): Promise<void> {
   if (!isExtensionAlive()) return;
   return new Promise((resolve) => {
-    chrome.storage.local.get(MARKER_CACHE_STORAGE_KEY, (result) => {
+    chrome.storage.local.get([MARKER_CACHE_STORAGE_KEY, BOOKMARKS_STORAGE_KEY], (result) => {
       const all = (result[MARKER_CACHE_STORAGE_KEY] as CacheMap) ?? {};
       const prev = all[convId] ?? {
         markers: [],
@@ -48,8 +71,14 @@ export async function saveCache(
         ...patch,
         lastUpdated: Date.now(),
       };
-      chrome.storage.local.set({ [MARKER_CACHE_STORAGE_KEY]: all }, () =>
-        resolve()
+      // bookmark keys are `${convId}|${anchor}`
+      const keep = new Set<string>([convId]);
+      for (const k of Object.keys(result[BOOKMARKS_STORAGE_KEY] ?? {})) {
+        keep.add(k.split("|")[0]);
+      }
+      chrome.storage.local.set(
+        { [MARKER_CACHE_STORAGE_KEY]: pruneCaches(all, keep) },
+        () => resolve()
       );
     });
   });

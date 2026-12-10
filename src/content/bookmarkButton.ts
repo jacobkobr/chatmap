@@ -1,4 +1,5 @@
 import type { BookmarkMap, ChatMapSettings } from "../shared/types";
+import { safeColor } from "../shared/utils";
 import {
   bookmarkKey,
   legacyBookmarkKey,
@@ -36,7 +37,8 @@ const BTN_CLASS =
 // chatgpt's own dom — pulling react/an icon lib for one glyph would be
 // overkill, and the svg classes chatgpt expects (`icon-xs`, etc.) already
 // exist in its stylesheet; our raw svg just rides those.
-function starSvg(filled: boolean, color: string): string {
+function starSvg(filled: boolean, rawColor: string): string {
+  const color = safeColor(rawColor, "#ec4899");
   const fill = filled ? color : "none";
   const stroke = filled ? color : "currentColor";
   return (

@@ -72,3 +72,12 @@ function stripMarkdown(t: string): string {
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
+
+// colors reach raw svg attributes and inline styles, so only let through
+// plain css color syntax — anything else (quotes, semicolons, urls) gets
+// the fallback instead of a chance to break out of the attribute.
+const COLOR_RE = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([\d\s.,%/]+\))$/i;
+
+export function safeColor(c: string | undefined, fallback: string): string {
+  return c && COLOR_RE.test(c.trim()) ? c.trim() : fallback;
+}

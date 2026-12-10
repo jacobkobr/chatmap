@@ -12,7 +12,9 @@ import { isExtensionAlive } from "../shared/extensionContext";
 // it's globally unique — bookmarks survive a chat being moved into or
 // out of a project.
 export function getConversationId(): string | null {
-  const m = location.pathname.match(/^(?:\/g\/[^/]+)?\/c\/([^/?#]+)/);
+  // the id ends up in storage keys and in an authenticated api path, so
+  // only accept the uuid-ish charset chatgpt actually uses
+  const m = location.pathname.match(/^(?:\/g\/[^/]+)?\/c\/([A-Za-z0-9-]+)(?:[/?#]|$)/);
   return m ? m[1] : null;
 }
 

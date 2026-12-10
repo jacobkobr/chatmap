@@ -4,6 +4,7 @@ import type {
   ConvCache,
   MessageBookmark,
 } from "../shared/types";
+import { safeColor } from "../shared/utils";
 
 export type ExportFormat = "markdown" | "html" | "json" | "pdf";
 // "bookmarks" — only chats with bookmarks, only the bookmarked messages.
@@ -349,9 +350,8 @@ function renderHtmlBody(groups: ExportGroup[], opts: ExportOptions): string {
       );
     }
     for (const b of g.bookmarks) {
-      const swatchStyle = b.color
-        ? ` style="background:${escapeHtml(b.color)}"`
-        : "";
+      const color = safeColor(b.color, "");
+      const swatchStyle = color ? ` style="background:${color}"` : "";
       const title = b.name || `Bookmark (${b.role})`;
       parts.push(`<article class="bm">`);
       parts.push(
