@@ -324,19 +324,21 @@ export function useMessageIndex(
         if (!existingId && fresh.domAnchor) {
           existingId = anchorToExistingId.get(fresh.domAnchor);
         }
+        const existing = accumulatedRef.current.get(existingId ?? fresh.id);
+        // preserve the established order (the api chain position, when we
+        // have one). the dom walk can only offer a parsed turn number — or,
+        // on the current dom, a discovery timestamp — so letting it win
+        // shifts markers when live records replace api-seeded ones. applies
+        // whether or not the node was re-keyed: a node stamped on an earlier
+        // pass would otherwise overwrite the api order with its own guess.
+        if (existing && existing !== fresh && existing.order !== undefined) {
+          fresh.order = existing.order;
+          fresh.element.dataset.chatmapOrder = String(existing.order);
+        }
         if (existingId && existingId !== fresh.id) {
-          const existing = accumulatedRef.current.get(existingId);
           // re-stamp the live element with the original id so future scans match
           fresh.element.dataset.chatmapId = existingId;
           fresh.id = existingId;
-          // preserve the api-supplied order. without this, the dom walk
-          // overwrites with conversation-turn-N which can diverge from the
-          // api chain position (edits / branches), causing markers to shift
-          // when live records replace api-seeded ones.
-          if (existing?.order !== undefined) {
-            fresh.order = existing.order;
-            fresh.element.dataset.chatmapOrder = String(existing.order);
-          }
           // carry canonical metadata so merged responses stay collapsed.
           // we keep the api-supplied preview/features (joined across the
           // absorbed parts) and the canonical chatgptMsgId so the lookup
@@ -371,20 +373,19 @@ export function useMessageIndex(
       debouncedSaveRef.current();
     }
 
-    // sort by turn order so history is always oldest-first. prefer the live
-    // element's dataset (most authoritative) and fall back to the record's
-    // own `order` field (set on cache-seeded stubs that lack an element).
-    const sorted = Array.from(accumulatedRef.current.values()).sort((a, b) => {
-      const ao =
-        a.element?.dataset.chatmapOrder !== undefined
-          ? parseInt(a.element.dataset.chatmapOrder)
-          : a.order ?? 999999;
-      const bo =
-        b.element?.dataset.chatmapOrder !== undefined
-          ? parseInt(b.element.dataset.chatmapOrder)
-          : b.order ?? 999999;
-      return ao - bo;
-    });
+    // sort by turn order so history is always oldest-first. the record's own
+    // `order` wins — it's the api chain position, or what the dom walk
+    // assigned. the element dataset is only a fallback: the current dom has
+    // no turn number to parse, so a stamp left on a node from an earlier
+    // visit can be a discovery timestamp that sorts it past the newest turn.
+    const orderOf = (r: ChatMessageRecord) => {
+      if (r.order !== undefined) return r.order;
+      const stamped = r.element?.dataset.chatmapOrder;
+      return stamped !== undefined ? parseInt(stamped) : 999999;
+    };
+    const sorted = Array.from(accumulatedRef.current.values()).sort(
+      (a, b) => orderOf(a) - orderOf(b)
+    );
 
     // mark new messages unread if user isn't at the bottom
     const prevIds = new Set(messagesRef.current.map((m) => m.id));
