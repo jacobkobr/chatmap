@@ -4,7 +4,8 @@ import type { ChatMessageRecord, MessageBookmark } from "../shared/types";
 interface Props {
   msg: ChatMessageRecord;
   existing: MessageBookmark | undefined;
-  topPercent: number;
+  // css top on the track, from markerTop()
+  top: string;
   onSave: (patch: MessageBookmark) => void;
   onDelete: () => void;
   onClose: () => void;
@@ -32,7 +33,7 @@ function colorToHue(color: string | undefined): number {
 export function BookmarkEditor({
   msg,
   existing,
-  topPercent,
+  top,
   onSave,
   onDelete,
   onClose,
@@ -90,7 +91,7 @@ export function BookmarkEditor({
     <div
       ref={rootRef}
       className="bookmark-editor"
-      style={{ top: `${topPercent}%` }}
+      style={{ top }}
       role="dialog"
       aria-label="edit bookmark"
     >
