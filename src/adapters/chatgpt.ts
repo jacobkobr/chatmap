@@ -1,6 +1,7 @@
 import type { ChatSiteAdapter, ApiMessage } from "./types";
 import type { ChatMessageRole, ChatMessageFeature } from "../shared/types";
 import { safeTextContent } from "../shared/utils";
+import { activeThread } from "./chatgptThread";
 import { LONG_ANSWER_THRESHOLD } from "../shared/constants";
 
 // lightweight feature detection over plain text. live dom-walked records
@@ -178,7 +179,7 @@ const chatgptAdapter: ChatSiteAdapter = {
 
   getConversationRoot(): HTMLElement | null {
     return (
-      document.querySelector<HTMLElement>(".thread-scroll-container") ??
+      activeThread() ??
       document.querySelector<HTMLElement>("main [class*='react-scroll-to-bottom']") ??
       document.querySelector<HTMLElement>("main") ??
       document.body

@@ -9,6 +9,7 @@ import { debounce, generateId, cleanPreviewText } from "../shared/utils";
 import { PREVIEW_CHAR_LIMIT, DEBOUNCE_MS } from "../shared/constants";
 import { getConversationId } from "../storage/bookmarks";
 import { loadCache, saveCache, projectMarkers } from "../storage/markerCache";
+import { activeThread } from "../adapters/chatgptThread";
 
 function buildRecords(
   adapter: ChatSiteAdapter,
@@ -100,7 +101,7 @@ function isNearBottom(): boolean {
   // current chatgpt uses `.thread-scroll-container`; legacy build nests the
   // scroll node under `main [class*='react-scroll-to-bottom']`.
   const container =
-    document.querySelector<HTMLElement>(".thread-scroll-container") ??
+    activeThread() ??
     document.querySelector<HTMLElement>("main [class*='react-scroll-to-bottom'] > div > div");
   if (container) return container.scrollHeight - container.scrollTop - container.clientHeight < 300;
   return document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 300;

@@ -13,6 +13,7 @@ import { ScanOffer } from "./ScanOffer";
 import { Tutorial } from "./Tutorial";
 import { ExportDialog } from "../export/ExportDialog";
 import { useBookmarks } from "./useBookmarks";
+import { activeThread, threadScope } from "../adapters/chatgptThread";
 import { isMarkerVisible } from "./markerClassifier";
 import {
   bookmarkKey,
@@ -37,8 +38,9 @@ const TOP_GAP = 110; // px gap from viewport top after scroll
 // previous build used `[data-scroll-root]`. the largest-scroll-range
 // ancestor walk is kept as a last-resort fallback for future renames.
 function findScrollContainer(el: HTMLElement): HTMLElement | null {
-  // current chatgpt dom
-  const byClass = document.querySelector<HTMLElement>(".thread-scroll-container");
+  // current chatgpt dom — the active conversation's thread, not a hidden
+  // one left mounted from a previously opened chat
+  const byClass = activeThread();
   if (byClass && byClass.scrollHeight > byClass.clientHeight + 4) return byClass;
 
   // pre-rewrite chatgpt dom
@@ -316,9 +318,10 @@ function resolveTarget(msg: ChatMessageRecord): HTMLElement | null {
 // pick any in-dom conversation turn so we can find the scroll container
 // even when the desired message is virtualized out.
 function anyLiveTurn(): HTMLElement | null {
+  const scope = threadScope();
   return (
-    document.querySelector<HTMLElement>("[data-chatgpt-search-unit-key]") ??
-    document.querySelector<HTMLElement>("[data-testid^='conversation-turn-']")
+    scope.querySelector<HTMLElement>("[data-chatgpt-search-unit-key]") ??
+    scope.querySelector<HTMLElement>("[data-testid^='conversation-turn-']")
   );
 }
 
@@ -632,7 +635,7 @@ export function Minimap({ adapter, settings }: Props) {
       // current search-unit-key selector; fall back to legacy testid.
       let maxDomTurn = 0;
       let domTurns = 0;
-      const unitEls = document.querySelectorAll("[data-chatgpt-search-unit-key]");
+      const unitEls = threadScope().querySelectorAll("[data-chatgpt-search-unit-key]");
       if (unitEls.length > 0) {
         unitEls.forEach((el) => {
           domTurns++;
