@@ -16,7 +16,7 @@ import { RailSearch } from "./RailSearch";
 import { queryTerms, matchesTerms, cycleIndex } from "./search";
 import { useBookmarks } from "./useBookmarks";
 import { seekVirtualized, turnKeyFor, turnOrdinals, dbg } from "./seek";
-import { activeThread, threadScope } from "../adapters/chatgptThread";
+import { activeThread, activeMain, threadScope } from "../adapters/chatgptThread";
 import { isMarkerVisible } from "./markerClassifier";
 import {
   bookmarkKey,
@@ -656,7 +656,9 @@ export function Minimap({ adapter, settings }: Props) {
 
     function findPanel(): HTMLElement | null {
       const vw = window.innerWidth;
-      const main = document.querySelector<HTMLElement>("main");
+      // a stale 0-width <main> would make everything look "right of main"
+      // and the chat column itself would pass as a side panel
+      const main = activeMain();
       if (!main) return null;
       const mainR = main.getBoundingClientRect();
       const candidates = document.querySelectorAll<HTMLElement>("aside, div");

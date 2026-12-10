@@ -26,3 +26,12 @@ export function activeThread(): HTMLElement | null {
 export function threadScope(): ParentNode {
   return activeThread() ?? document;
 }
+
+// the <main> holding the open chat. stale chats each keep a 0x0 <main> of
+// their own ahead of it in the document.
+export function activeMain(): HTMLElement | null {
+  const fromThread = activeThread()?.closest<HTMLElement>("main");
+  if (fromThread) return fromThread;
+  const all = Array.from(document.querySelectorAll<HTMLElement>("main"));
+  return all.find((m) => m.getBoundingClientRect().width > 0) ?? all[0] ?? null;
+}

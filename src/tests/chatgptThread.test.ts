@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { activeThread, threadScope } from "../adapters/chatgptThread";
+import { activeThread, activeMain, threadScope } from "../adapters/chatgptThread";
 
 function thread(convId: string): HTMLElement {
   const c = document.createElement("div");
@@ -52,5 +52,18 @@ describe("activeThread", () => {
 describe("threadScope", () => {
   it("is the document when there is no thread", () => {
     expect(threadScope()).toBe(document);
+  });
+});
+
+describe("activeMain", () => {
+  // stale chats each leave a <main> ahead of the open one
+  it("returns the main that holds the open chat's thread", () => {
+    history.replaceState(null, "", "/c/current");
+    const stale = document.createElement("main");
+    stale.appendChild(thread("old"));
+    const cur = document.createElement("main");
+    cur.appendChild(thread("current"));
+    document.body.append(stale, cur);
+    expect(activeMain()).toBe(cur);
   });
 });
