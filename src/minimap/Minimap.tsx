@@ -496,6 +496,17 @@ function scrollToMessage(
   };
 }
 
+// vertical position of marker `idx` on the track. a fixed px inset keeps the
+// first and last markers tucked against the arrows — a percentage inset
+// grew with the rail and left ~40px of dead track on long chats.
+const TRACK_INSET_PX = 6;
+
+function markerTop(idx: number, count: number): string {
+  if (count <= 1) return "50%";
+  const ratio = idx / (count - 1);
+  return `calc(${TRACK_INSET_PX}px + (100% - ${TRACK_INSET_PX * 2}px) * ${ratio})`;
+}
+
 // 14px per message, 80px min, 88% viewport max
 function railHeight(count: number): number {
   const raw = Math.max(count, 6) * 14;
@@ -1818,10 +1829,7 @@ export function Minimap({ adapter, settings }: Props) {
 
       <div className="rail-track">
         {visible.map((msg, i) => {
-          const topPercent =
-            visible.length <= 1
-              ? 50
-              : (i / (visible.length - 1)) * 92 + 4;
+          const top = markerTop(i, visible.length);
           const globalIdx = messages.indexOf(msg);
           const isActive = i === effectiveActiveIdx;
           const isStreamingTick =
@@ -1832,7 +1840,7 @@ export function Minimap({ adapter, settings }: Props) {
               key={msg.id}
               msg={msg}
               index={globalIdx}
-              topPercent={topPercent}
+              top={top}
               settings={settings}
               active={isActive}
               expanded={expanded || searchOpen}
@@ -1856,13 +1864,7 @@ export function Minimap({ adapter, settings }: Props) {
             <div
               key={`nav-${visible[navCalloutIdx].id}`}
               className={`nav-callout nav-callout--${visible[navCalloutIdx].role}`}
-              style={{
-                top: `${
-                  visible.length <= 1
-                    ? 50
-                    : (navCalloutIdx / (visible.length - 1)) * 92 + 4
-                }%`,
-              }}
+              style={{ top: markerTop(navCalloutIdx, visible.length) }}
               aria-hidden="true"
             >
               {navCalloutLabel(visible[navCalloutIdx])}
@@ -1876,13 +1878,7 @@ export function Minimap({ adapter, settings }: Props) {
           <div
             key={visible[hoverIdx].id}
             className="rail-preview"
-            style={{
-              top: `${
-                visible.length <= 1
-                  ? 50
-                  : (hoverIdx / (visible.length - 1)) * 92 + 4
-              }%`,
-            }}
+            style={{ top: markerTop(hoverIdx, visible.length) }}
             onMouseEnter={keepPreviewOpen}
             onMouseLeave={handleHoverEnd}
           >
@@ -1905,11 +1901,7 @@ export function Minimap({ adapter, settings }: Props) {
           <BookmarkEditor
             msg={visible[editorIdx]}
             existing={bookmarkFor(visible[editorIdx])}
-            topPercent={
-              visible.length <= 1
-                ? 50
-                : (editorIdx / (visible.length - 1)) * 92 + 4
-            }
+            top={markerTop(editorIdx, visible.length)}
             onSave={(patch) => handleSaveBookmark(visible[editorIdx], patch)}
             onDelete={() => handleDeleteBookmark(visible[editorIdx])}
             onClose={() => setEditorIdx(-1)}

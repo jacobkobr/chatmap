@@ -10,7 +10,8 @@ import { matchesKeybind } from "../shared/keybinds";
 interface Props {
   msg: ChatMessageRecord;
   index: number;
-  topPercent: number;
+  // css top on the track, from markerTop()
+  top: string;
   settings: ChatMapSettings;
   active: boolean;
   expanded: boolean;
@@ -28,7 +29,7 @@ interface Props {
 export function Marker({
   msg,
   index,
-  topPercent,
+  top,
   settings,
   active,
   streaming,
@@ -81,7 +82,7 @@ export function Marker({
   return (
     <div
       className="marker-wrapper"
-      style={{ top: `${topPercent}%` }}
+      style={{ top }}
       onMouseEnter={() => onHoverStart(hoverIdx)}
       onMouseLeave={onHoverEnd}
     >
