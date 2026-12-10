@@ -13,6 +13,7 @@ import { ScanOffer } from "./ScanOffer";
 import { Tutorial } from "./Tutorial";
 import { ExportDialog } from "../export/ExportDialog";
 import { useBookmarks } from "./useBookmarks";
+import { seekVirtualized, turnKeyFor, turnOrdinals, dbg } from "./seek";
 import { activeThread, threadScope } from "../adapters/chatgptThread";
 import { isMarkerVisible } from "./markerClassifier";
 import {
@@ -109,22 +110,34 @@ const FOLLOWUP_MS = 1500;
 const STABLE_FRAMES = 12;       // ~200ms at 60fps before we declare arrival
 const CORRECTION_ALPHA = 0.28;  // fraction of remaining gap closed per frame
 const ARRIVAL_TOLERANCE = 1.5;
+// chatgpt's virtualizer keeps measuring turns after they mount and doesn't
+// hold the scroll anchor while it does, so a target we've reached can drift
+// away. after arriving we keep it pinned this long, snapping back on drift.
+const PIN_MS = 1500;
+const PIN_TOLERANCE = 2;
+// a target that stays unmounted this long has been virtualized out from
+// under us; hand back to the caller to steer to it again.
+const LOST_MS = 120;
 
 function tweenContainerToMessage(
   container: HTMLElement,
   msg: ChatMessageRecord,
-  reduced: boolean
+  resolve: () => HTMLElement | null,
+  reduced: boolean,
+  onLost: () => void
 ): () => void {
   const noop = () => {};
-  const initial = resolveTarget(msg);
+  const initial = resolve();
   if (!initial) return noop;
 
   const initialDest = Math.max(0, destScrollTop(initial, container));
   const initialDelta = Math.abs(container.scrollTop - initialDest);
 
-  if (reduced || initialDelta < 8) {
+  // already there, or no motion wanted: land instantly and go straight to
+  // the pin phase so late re-measures still get corrected.
+  const instant = reduced || initialDelta < 8;
+  if (instant) {
     container.scrollTo({ top: initialDest, behavior: "instant" as ScrollBehavior });
-    return noop;
   }
 
   let startScrollTop = container.scrollTop;
@@ -133,11 +146,13 @@ function tweenContainerToMessage(
   let lastScrollHeight = container.scrollHeight;
   let cancelled = false;
   let stableFrames = 0;
+  let arrivedAt = instant ? startTime : 0;
+  let lostAt = 0;
   let cachedTarget: HTMLElement | null = initial;
 
   const resolveCached = (): HTMLElement | null => {
     if (cachedTarget && document.contains(cachedTarget)) return cachedTarget;
-    cachedTarget = resolveTarget(msg);
+    cachedTarget = resolve();
     return cachedTarget;
   };
 
@@ -176,6 +191,8 @@ function tweenContainerToMessage(
   };
   container.addEventListener("wheel", onUserInput, { passive: true });
   container.addEventListener("touchstart", onUserInput, { passive: true });
+  // scrollbar drags send no wheel event; any press on the thread counts
+  container.addEventListener("pointerdown", onUserInput, { passive: true });
   window.addEventListener("wheel", onUserInput, { passive: true });
   window.addEventListener("touchstart", onUserInput, { passive: true });
   document.addEventListener("keydown", onKey);
@@ -184,6 +201,7 @@ function tweenContainerToMessage(
     container.removeEventListener("scroll", onScroll);
     container.removeEventListener("wheel", onUserInput);
     container.removeEventListener("touchstart", onUserInput);
+    container.removeEventListener("pointerdown", onUserInput);
     window.removeEventListener("wheel", onUserInput);
     window.removeEventListener("touchstart", onUserInput);
     document.removeEventListener("keydown", onKey);
@@ -192,7 +210,7 @@ function tweenContainerToMessage(
   const ease = (t: number) => 1 - Math.pow(1 - t, 3);
 
   const tick = (now: number) => {
-    if (cancelled) { cleanup(); return; }
+    if (cancelled) { dbg("tween: cancelled", msg.id); cleanup(); return; }
 
     const elapsed = now - startTime;
     const inTween = elapsed < TWEEN_MS;
@@ -200,13 +218,30 @@ function tweenContainerToMessage(
 
     const target = resolveCached();
     if (!target) {
-      if (!inFollowup) { cleanup(); return; }
+      if (!lostAt) lostAt = now;
+      if (now - lostAt > LOST_MS) {
+        dbg("tween: target unmounted, re-steering", msg.id);
+        cleanup();
+        onLost();
+        return;
+      }
       requestAnimationFrame(tick);
       return;
     }
+    lostAt = 0;
 
     const dest = Math.max(0, destScrollTop(target, container));
     let next: number;
+
+    if (arrivedAt) {
+      if (now - arrivedAt > PIN_MS) { cleanup(); return; }
+      if (Math.abs(dest - container.scrollTop) > PIN_TOLERANCE) {
+        lastWritten = dest;
+        container.scrollTo({ top: dest, behavior: "instant" as ScrollBehavior });
+      }
+      requestAnimationFrame(tick);
+      return;
+    }
 
     if (inTween) {
       const t = elapsed / TWEEN_MS;
@@ -215,7 +250,10 @@ function tweenContainerToMessage(
       const delta = dest - container.scrollTop;
       if (Math.abs(delta) < ARRIVAL_TOLERANCE) {
         stableFrames++;
-        if (stableFrames >= STABLE_FRAMES) { cleanup(); return; }
+        if (stableFrames >= STABLE_FRAMES) {
+          dbg("tween: arrived", msg.id, Math.round(container.scrollTop));
+          arrivedAt = now;
+        }
         requestAnimationFrame(tick);
         return;
       }
@@ -224,7 +262,8 @@ function tweenContainerToMessage(
     } else {
       lastWritten = dest;
       container.scrollTo({ top: dest, behavior: "instant" as ScrollBehavior });
-      cleanup();
+      arrivedAt = now;
+      requestAnimationFrame(tick);
       return;
     }
 
@@ -341,21 +380,29 @@ function estimateScrollForIndex(
   return Math.round(ratio * maxScroll);
 }
 
+// `onTarget` fires each time the message is mounted and a scroll toward it
+// starts — immediately when it's already in the dom, or after a seek.
+// seek and tween hand off to each other: the seek steers until the target
+// mounts, and if the virtualizer drops it mid-tween we steer back again.
+const MAX_RESTEERS = 4;
+
 function scrollToMessage(
   msg: ChatMessageRecord,
   reduced: boolean,
-  msgIdx: number,
-  totalMessages: number
+  messages: ChatMessageRecord[],
+  onTarget: () => void,
+  onLoadingHistory: (loading: boolean) => void
 ): () => void {
   const noop = () => {};
-  const target = resolveTarget(msg);
+  const initial = resolveTarget(msg);
+  const anchor = initial ?? anyLiveTurn();
+  if (!anchor) return noop;
+  const container = findScrollContainer(anchor);
 
-  if (target) {
-    const container = findScrollContainer(target);
-    if (container) {
-      return tweenContainerToMessage(container, msg, reduced);
-    }
-    const eRect = target.getBoundingClientRect();
+  if (!container) {
+    if (!initial) return noop;
+    onTarget();
+    const eRect = initial.getBoundingClientRect();
     window.scrollTo({
       top: Math.max(0, window.scrollY + eRect.top - TOP_GAP),
       behavior: reduced ? "instant" : "smooth",
@@ -363,27 +410,78 @@ function scrollToMessage(
     return noop;
   }
 
-  // virtualized: snap toward an estimated scroll position, poll for the
-  // element to mount (chatgpt's lazy-load takes ~100-300ms per slice), then
-  // run the normal tween once it's resolvable.
-  const anyTurn = anyLiveTurn();
-  if (!anyTurn) return noop;
-  const container = findScrollContainer(anyTurn);
-  if (!container) return noop;
+  const targetKey = turnKeyFor(messages, msg);
+  const ordinals = turnOrdinals(messages);
+  const targetOrdinal = targetKey ? ordinals.get(targetKey) : undefined;
+  const canSeek =
+    !!targetKey &&
+    targetOrdinal !== undefined &&
+    !!container.querySelector("[data-turn-key]");
 
-  const estimate = estimateScrollForIndex(container, msgIdx, totalMessages);
+  // some replies (attachment-only, e.g. generated images) render without a
+  // unit wrapper or message id. the turn still carries a role heading where
+  // the reply starts, so aim there once the turn is mounted.
+  const resolve = (): HTMLElement | null => {
+    const found = resolveTarget(msg);
+    if (found || !targetKey) return found;
+    const turn = container.querySelector<HTMLElement>(
+      `[data-turn-key="${targetKey.replace(/"/g, '\\"')}"]`
+    );
+    return (
+      turn?.querySelector<HTMLElement>(`[data-conversation-role="${msg.role}"]`) ??
+      null
+    );
+  };
+
+  let cancelCurrent: () => void = noop;
+  let resteers = 0;
+
+  const tween = () => {
+    onTarget();
+    cancelCurrent = tweenContainerToMessage(container, msg, resolve, reduced, () => {
+      if (canSeek && resteers++ < MAX_RESTEERS) seek();
+    });
+  };
+
+  const seek = () => {
+    cancelCurrent = seekVirtualized({
+      container,
+      targetKey: targetKey!,
+      targetOrdinal: targetOrdinal!,
+      ordinals,
+      resolve,
+      onFound: () => {
+        dbg("seek: found", msg.id, resolve()?.getAttribute("data-chatgpt-search-unit-key"));
+        tween();
+      },
+      onGiveUp: (reason) => dbg("seek gave up:", reason, msg.id),
+      onLoadingHistory,
+    });
+  };
+
+  if (initial) {
+    tween();
+    return () => cancelCurrent();
+  }
+  if (canSeek) {
+    seek();
+    return () => cancelCurrent();
+  }
+
+  // legacy dom without turn keys: snap to an estimated position by index,
+  // poll for the element to mount, then tween.
+  const msgIdx = Math.max(0, messages.indexOf(msg));
+  const estimate = estimateScrollForIndex(container, msgIdx, messages.length);
   container.scrollTo({ top: estimate, behavior: "instant" as ScrollBehavior });
 
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let subCancel: (() => void) | null = null;
   let attempts = 0;
   const tryResolve = () => {
     if (cancelled) return;
     attempts++;
-    const live = resolveTarget(msg);
-    if (live) {
-      subCancel = tweenContainerToMessage(container, msg, reduced);
+    if (resolve()) {
+      tween();
       return;
     }
     if (attempts < 10) timer = setTimeout(tryResolve, 120);
@@ -392,7 +490,7 @@ function scrollToMessage(
   return () => {
     cancelled = true;
     if (timer) clearTimeout(timer);
-    if (subCancel) subCancel();
+    cancelCurrent();
   };
 }
 
@@ -415,6 +513,8 @@ export function Minimap({ adapter, settings }: Props) {
   // keybind). drives the floating callout that animates out of the
   // active marker. -1 = no callout shown.
   const [navCalloutIdx, setNavCalloutIdx] = useState(-1);
+  // a seek is waiting on chatgpt to page in older history
+  const [loadingHistory, setLoadingHistory] = useState(false);
   // after a click-driven navigation the active highlight should track the
   // clicked marker, not whatever compute() lands on once the smooth scroll
   // settles. holds the target until the user actually scrolls again.
@@ -1136,14 +1236,6 @@ export function Minimap({ adapter, settings }: Props) {
       // one; without this, two tick loops race on scrollTop and the page
       // lands somewhere between the two targets (worst on long jumps).
       tweenCancelRef.current?.();
-      tweenCancelRef.current = scrollToMessage(
-        msg,
-        settings.reducedMotion,
-        idx >= 0 ? idx : 0,
-        visible.length
-      );
-
-      if (!settings.navHighlight) return;
 
       // outline the message body (chatgpt's `[data-message-author-role]`
       // element) rather than the whole conversation-turn wrapper, which
@@ -1204,26 +1296,30 @@ export function Minimap({ adapter, settings }: Props) {
         );
       };
 
-      const immediate = resolveTarget(msg);
-      if (immediate) {
-        applyHighlight(immediate);
-        return;
-      }
-
-      // virtualized — poll until the element shows up, then highlight.
-      let tries = 0;
-      const poll = () => {
-        tries++;
-        const live = resolveTarget(msg);
-        if (live) {
-          applyHighlight(live);
-          return;
+      // highlight once the message is actually mounted — a seek through
+      // virtualized or not-yet-loaded history can take several seconds.
+      tweenCancelRef.current = scrollToMessage(
+        msg,
+        settings.reducedMotion,
+        messages,
+        () => {
+          if (!settings.navHighlight) return;
+          const live = resolveTarget(msg);
+          if (live) applyHighlight(live);
+        },
+        (loading) => {
+          setLoadingHistory(loading);
+          // hold the callout open while history pages in, then let it fade
+          // on the usual timer once the seek moves on
+          if (loading) {
+            if (navCalloutTimer.current) clearTimeout(navCalloutTimer.current);
+          } else if (idx >= 0) {
+            showNavCallout(idx);
+          }
         }
-        if (tries < 14) setTimeout(poll, 140);
-      };
-      setTimeout(poll, 240);
+      );
     },
-    [suppressRefresh, settings.reducedMotion, settings.navHighlight, visible, showNavCallout]
+    [suppressRefresh, settings.reducedMotion, settings.navHighlight, visible, messages, showNavCallout]
   );
 
   // marker click — same scroll but resets the keybind-nav anchor so the
@@ -1712,6 +1808,9 @@ export function Minimap({ adapter, settings }: Props) {
               aria-hidden="true"
             >
               {navCalloutLabel(visible[navCalloutIdx])}
+              {loadingHistory && (
+                <span className="nav-callout-sub">loading earlier messages…</span>
+              )}
             </div>
           )}
 
@@ -1735,6 +1834,11 @@ export function Minimap({ adapter, settings }: Props) {
               total={messages.length}
               bookmark={bookmarkFor(visible[hoverIdx])}
               onDeleteBookmark={() => handleDeleteBookmark(visible[hoverIdx])}
+              status={
+                loadingHistory && hoverIdx === navCalloutIdx
+                  ? "loading earlier messages…"
+                  : undefined
+              }
             />
           </div>
         )}

@@ -7,6 +7,9 @@ interface Props {
   total: number;
   bookmark?: MessageBookmark;
   onDeleteBookmark?: () => void;
+  // short live status shown under the text, e.g. while a jump waits on
+  // chatgpt to page in older history
+  status?: string;
 }
 
 const BADGE_ICONS: Record<string, string> = {
@@ -16,7 +19,7 @@ const BADGE_ICONS: Record<string, string> = {
   long: "≡",
 };
 
-export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark }: Props) {
+export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark, status }: Props) {
   const badges = featureLabels(msg);
   const cardClass = bookmark ? "preview-card preview-card--bookmarked" : "preview-card";
   // only ChatGPT replies show a role label — user turns are obvious from
@@ -113,6 +116,8 @@ export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark }: P
       {!showRoleLabel && badgeRow}
 
       <p className="preview-text">{msg.textPreview}</p>
+
+      {status && <p className="preview-status">{status}</p>}
     </div>
   );
 }
