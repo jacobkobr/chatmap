@@ -1,4 +1,5 @@
 import type { BookmarkMap, ChatMapSettings } from "../shared/types";
+import type { ChatSiteAdapter, ActionRowSupport } from "../adapters/types";
 import { safeColor } from "../shared/utils";
 import {
   bookmarkKey,
@@ -10,39 +11,21 @@ import {
   onBookmarksChanged,
 } from "../storage/bookmarks";
 
-// chatgpt renders a per-message action row (`.turn-action-controls`) that
-// holds the native copy / like / share / regenerate buttons. we tag along
-// at the end of that row with a bookmark star so the user can mark a
-// message in-place, without rolling the cursor over to the minimap rail.
+// each site renders a per-message action row (copy / like / share / ...).
+// we tag along at the end of it with a bookmark star so the user can mark a
+// message in place, without rolling the cursor over to the minimap rail.
 
-const ROW_SELECTOR = ".turn-action-controls";
-const UNIT_KEY = "data-chatgpt-search-unit-key";
 const BTN_FLAG = "data-chatmap-bookmark-btn";
 const BTN_ATTR_SELECTOR = `[${BTN_FLAG}]`;
 
-// mirrors chatgpt's own small action-row buttons so our star inherits
-// their hover state, focus ring and hit area without us shipping any css.
-// only the aria-label and inline svg colour differ. `shrink-0` is important
-// on assistant rows — those use `flex-wrap` + `max-w-(--thread-content-max-width)`
-// and third-party action-row extensions (Convert to PDF, etc.) fill the
-// width, so without shrink-0 our star can collapse to 0 or wrap below.
-const BTN_CLASS =
-  "no-drag cursor-interaction items-center select-none shrink-0 " +
-  "focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 " +
-  "whitespace-nowrap flex border gap-1 rounded-full electron:rounded-md " +
-  "text-tertiary not-disabled:not-aria-disabled:hover:bg-primary-ghost-hover " +
-  "border-transparent electron:p-1 flex items-center justify-center p-0.5";
-
-// lucide `star` (MIT). inlined because the content script runs inside
-// chatgpt's own dom — pulling react/an icon lib for one glyph would be
-// overkill, and the svg classes chatgpt expects (`icon-xs`, etc.) already
-// exist in its stylesheet; our raw svg just rides those.
-function starSvg(filled: boolean, rawColor: string): string {
+// lucide `star` (MIT). inlined because the content script runs inside the
+// site's own dom — pulling react or an icon lib for one glyph is overkill.
+function starSvg(filled: boolean, rawColor: string, size: number): string {
   const color = safeColor(rawColor, "#ec4899");
   const fill = filled ? color : "none";
   const stroke = filled ? color : "currentColor";
   return (
-    `<svg width="18" height="18" viewBox="0 0 24 24" fill="${fill}" ` +
+    `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fill}" ` +
     `stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ` +
     `aria-hidden="true" focusable="false">` +
     `<polygon points="12 2 15.09 8.26 22 9.27 16.18 14.14 17.82 21.02 12 17.77 6.18 21.02 7.82 14.14 2 9.27 8.91 8.26 12 2"/>` +
@@ -55,69 +38,25 @@ interface Anchors {
   domAnchor?: string;
 }
 
-function anchorsFromWrapper(wrapper: HTMLElement): Anchors {
-  const idsAttr = wrapper.getAttribute("data-chatgpt-search-message-ids");
-  const firstId = idsAttr?.split(/\s+/).find((s) => s.length > 0);
-  const dilInner = wrapper
-    .querySelector<HTMLElement>("[data-dil-message-id]")
-    ?.getAttribute("data-dil-message-id");
-  return {
-    chatgptMsgId: firstId ?? dilInner ?? undefined,
-    domAnchor: wrapper.getAttribute(UNIT_KEY) ?? undefined,
-  };
+// native buttons actually drawn in the row — screen-reader-only ones are
+// 1px wide, and hidden rows report 0
+function visibleButtons(row: HTMLElement): HTMLElement[] {
+  return Array.from(
+    row.querySelectorAll<HTMLElement>(`button:not(${BTN_ATTR_SELECTOR})`)
+  ).filter((b) => b.offsetWidth > 4);
 }
 
-function anchorsFromLegacy(legacy: HTMLElement): Anchors {
-  const inner = legacy
-    .querySelector<HTMLElement>("[data-message-author-role]")
-    ?.getAttribute("data-message-id");
+// match the row's native buttons: their class list (so hover and focus
+// styles apply) and their icon size. null when there's nothing to match
+// yet — the row is re-checked on the next dom change.
+function nativeLook(row: HTMLElement, rows: ActionRowSupport): { cls: string; size: number } | null {
+  const native = visibleButtons(row)[0];
+  if (!native && !rows.buttonClass) return null;
+  const icon = native?.querySelector("svg")?.getBoundingClientRect().width;
   return {
-    chatgptMsgId: inner ?? undefined,
-    domAnchor: legacy.getAttribute("data-testid") ?? undefined,
+    cls: rows.buttonClass ?? native.className,
+    size: icon && icon >= 12 && icon <= 24 ? Math.round(icon) : 18,
   };
-}
-
-// walk from an action row to the wrapper that carries the message id. uses
-// the same attribute order as the rail's `resolveTarget` so the two paths
-// stay in sync — rail-dropped bookmarks and star-dropped bookmarks address
-// the same storage key.
-//
-// chatgpt renders assistant action rows as a *sibling* of the message body
-// (both children of a common turn container), so `row.closest(UNIT_KEY)`
-// returns null for them. the fallback walks each ancestor's prior siblings
-// looking for the nearest preceding search-unit wrapper — that's the
-// message this row belongs to.
-function resolveAnchors(row: HTMLElement): Anchors | null {
-  // 1. ancestor (user action rows live inside the user message wrapper)
-  const direct = row.closest<HTMLElement>(`[${UNIT_KEY}]`);
-  if (direct) return anchorsFromWrapper(direct);
-
-  // 2. preceding-sibling search (assistant rows: body + action row are
-  //    sibling children of the same turn container; the body carries the
-  //    search-unit-key, the action row doesn't).
-  let node: Element | null = row;
-  while (node && node.parentElement) {
-    for (
-      let sib: Element | null = node.previousElementSibling;
-      sib;
-      sib = sib.previousElementSibling
-    ) {
-      if (sib instanceof HTMLElement && sib.hasAttribute(UNIT_KEY)) {
-        return anchorsFromWrapper(sib);
-      }
-      const nested = sib.querySelectorAll<HTMLElement>(`[${UNIT_KEY}]`);
-      if (nested.length > 0) {
-        return anchorsFromWrapper(nested[nested.length - 1]);
-      }
-    }
-    node = node.parentElement;
-  }
-
-  // 3. legacy pre-rewrite dom
-  const legacy = row.closest<HTMLElement>("[data-testid^='conversation-turn-']");
-  if (legacy) return anchorsFromLegacy(legacy);
-
-  return null;
 }
 
 export interface BookmarkButtonsHandle {
@@ -126,8 +65,11 @@ export interface BookmarkButtonsHandle {
 }
 
 export function startBookmarkButtons(
+  adapter: ChatSiteAdapter,
   initial: ChatMapSettings
 ): BookmarkButtonsHandle {
+  const rows = adapter.actionRows;
+  if (!rows) return { stop: () => {}, updateSettings: () => {} };
   let settings = initial;
   let bookmarks: BookmarkMap = {};
 
@@ -150,7 +92,7 @@ export function startBookmarkButtons(
     if (!raw) return;
     const anchors = JSON.parse(raw) as Anchors;
     const { marked, color } = lookup(anchors);
-    btn.innerHTML = starSvg(marked, color);
+    btn.innerHTML = starSvg(marked, color, Number(btn.dataset.chatmapSize) || 18);
     btn.setAttribute("aria-pressed", marked ? "true" : "false");
     btn.title = marked
       ? "Remove bookmark (chatmap)"
@@ -190,11 +132,15 @@ export function startBookmarkButtons(
   };
 
   const makeButton = (row: HTMLElement): HTMLButtonElement | null => {
-    const anchors = resolveAnchors(row);
-    if (!anchors || (!anchors.chatgptMsgId && !anchors.domAnchor)) return null;
+    const ids = rows.messageFor(row);
+    if (!ids || (!ids.msgId && !ids.anchor)) return null;
+    const anchors: Anchors = { chatgptMsgId: ids.msgId, domAnchor: ids.anchor };
+    const look = nativeLook(row, rows);
+    if (!look) return null;
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = BTN_CLASS;
+    btn.className = look.cls;
+    btn.dataset.chatmapSize = String(look.size);
     btn.setAttribute(BTN_FLAG, "true");
     btn.setAttribute("aria-label", "Bookmark message");
     btn.dataset.chatmapAnchors = JSON.stringify(anchors);
@@ -208,11 +154,16 @@ export function startBookmarkButtons(
   };
 
   const inject = () => {
-    document.querySelectorAll<HTMLElement>(ROW_SELECTOR).forEach((row) => {
+    document.querySelectorAll<HTMLElement>(rows.selector).forEach((row) => {
       if (row.querySelector(BTN_ATTR_SELECTOR)) return;
       const btn = makeButton(row);
       if (!btn) return;
-      row.appendChild(btn);
+      // right after the last native button: some rows end in a spacer that
+      // would push an appended star to the far edge
+      const buttons = visibleButtons(row);
+      let after: Element | null = buttons[buttons.length - 1] ?? null;
+      while (after && after.parentElement !== row) after = after.parentElement;
+      row.insertBefore(btn, after ? after.nextSibling : null);
     });
   };
 

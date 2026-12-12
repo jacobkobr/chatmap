@@ -15,8 +15,9 @@ import { ExportDialog } from "../export/ExportDialog";
 import { RailSearch } from "./RailSearch";
 import { queryTerms, matchesTerms, cycleIndex } from "./search";
 import { useBookmarks } from "./useBookmarks";
-import { seekVirtualized, turnKeyFor, turnOrdinals, dbg } from "./seek";
-import { activeThread, activeMain, threadScope } from "../adapters/chatgptThread";
+import { seekVirtualized, anchorRanks, dbg } from "./seek";
+import { getActiveAdapter } from "../adapters/registry";
+import { scrollableAncestor, findBubble } from "../shared/dom";
 import { isMarkerVisible } from "./markerClassifier";
 import {
   bookmarkKey,
@@ -36,46 +37,22 @@ interface Props {
 
 const TOP_GAP = 110; // px gap from viewport top after scroll
 
-// find chatgpt's scroll container.
-// current chatgpt (post-2026 rewrite) uses `.thread-scroll-container`.
-// previous build used `[data-scroll-root]`. the largest-scroll-range
-// ancestor walk is kept as a last-resort fallback for future renames.
+// the site's scroll container, else the scrollable ancestor with the
+// largest range — kept as a last resort for future renames.
 function findScrollContainer(el: HTMLElement): HTMLElement | null {
-  // current chatgpt dom — the active conversation's thread, not a hidden
-  // one left mounted from a previously opened chat
-  const byClass = activeThread();
-  if (byClass && byClass.scrollHeight > byClass.clientHeight + 4) return byClass;
+  const own = getActiveAdapter()?.getScrollContainer();
+  if (own) return own;
 
-  // pre-rewrite chatgpt dom
-  const byAttr = document.querySelector<HTMLElement>("[data-scroll-root]");
-  if (byAttr && byAttr.scrollHeight > byAttr.clientHeight + 4) return byAttr;
-
-  // legacy: react-scroll-to-bottom first child
-  const rtb = document.querySelector<HTMLElement>("[class*='react-scroll-to-bottom']");
-  if (rtb) {
-    for (const child of rtb.children) {
-      if (child instanceof HTMLElement) {
-        const s = getComputedStyle(child);
-        if ((s.overflowY === "auto" || s.overflowY === "scroll") &&
-            child.scrollHeight > child.clientHeight + 4) return child;
-      }
-    }
-  }
-
-  // fallback: collect all scrollable ancestors, pick the one with the largest range
   const candidates: HTMLElement[] = [];
-  let node: HTMLElement | null = el.parentElement;
-  while (node && node !== document.body) {
-    const s = getComputedStyle(node);
-    if ((s.overflowY === "auto" || s.overflowY === "scroll") &&
-        node.scrollHeight > node.clientHeight + 4) candidates.push(node);
-    node = node.parentElement;
+  let node = scrollableAncestor(el);
+  while (node) {
+    candidates.push(node);
+    node = scrollableAncestor(node);
   }
   if (candidates.length > 0) {
     candidates.sort((a, b) => (b.scrollHeight - b.clientHeight) - (a.scrollHeight - a.clientHeight));
     return candidates[0];
   }
-
   return null;
 }
 
@@ -289,14 +266,9 @@ function tweenContainerToMessage(
 // resolve the freshest live dom node for a message. tries (in order):
 //   1. the stored element, if still attached
 //   2. our stamped data-chatmap-id (cheap, may be stripped by react re-renders)
-//   3. chatgpt's message uuid: new dom stores it in a space-separated list on
-//      [data-chatgpt-search-message-ids] (wrapper) and on
-//      [data-dil-message-id] (assistant body); legacy nested it under
-//      [data-message-author-role] as data-message-id
-//   4. the adapter-supplied dom anchor: new = search-unit-key value,
-//      legacy = conversation-turn-N data-testid
+//   3. the site adapter's lookup by message id / dom anchor
 // returns null if nothing resolves — caller treats that as "virtualized out,
-// need to estimate-scroll into view first."
+// steer it into view first."
 function resolveTarget(msg: ChatMessageRecord): HTMLElement | null {
   if (msg.element && document.contains(msg.element)) return msg.element;
 
@@ -305,65 +277,15 @@ function resolveTarget(msg: ChatMessageRecord): HTMLElement | null {
   );
   if (byId) return byId;
 
-  if (msg.chatgptMsgId) {
-    const safe = msg.chatgptMsgId.replace(/"/g, '\\"');
-
-    // current dom: wrapper carries a space-separated id list. `~=` matches
-    // one whitespace-separated token.
-    const byUnit = document.querySelector<HTMLElement>(
-      `[data-chatgpt-search-message-ids~="${safe}"]`
-    );
-    if (byUnit) return byUnit;
-
-    // current dom: assistant body carries its own data-dil-message-id;
-    // climb to the search-unit wrapper so the scroll offset lines up with
-    // the full message block (including role label / action row).
-    const byDil = document.querySelector<HTMLElement>(
-      `[data-dil-message-id="${safe}"]`
-    );
-    if (byDil) {
-      const wrapper = byDil.closest<HTMLElement>("[data-chatgpt-search-unit-key]");
-      return wrapper ?? byDil;
-    }
-
-    // legacy dom
-    const inner = document.querySelector<HTMLElement>(
-      `[data-message-id="${safe}"]`
-    );
-    if (inner) {
-      const wrapper = inner.closest<HTMLElement>(
-        "[data-testid^='conversation-turn-']"
-      );
-      return wrapper ?? inner;
-    }
-  }
-
-  if (msg.domAnchor) {
-    // escape attribute value just in case future anchors contain quotes
-    const safe = msg.domAnchor.replace(/"/g, '\\"');
-    // current dom
-    const byUnitKey = document.querySelector<HTMLElement>(
-      `[data-chatgpt-search-unit-key="${safe}"]`
-    );
-    if (byUnitKey) return byUnitKey;
-    // legacy dom
-    const byAnchor = document.querySelector<HTMLElement>(
-      `[data-testid="${safe}"]`
-    );
-    if (byAnchor) return byAnchor;
-  }
-
-  return null;
+  return getActiveAdapter()?.findMessageElement(msg) ?? null;
 }
 
 // pick any in-dom conversation turn so we can find the scroll container
 // even when the desired message is virtualized out.
 function anyLiveTurn(): HTMLElement | null {
-  const scope = threadScope();
-  return (
-    scope.querySelector<HTMLElement>("[data-chatgpt-search-unit-key]") ??
-    scope.querySelector<HTMLElement>("[data-testid^='conversation-turn-']")
-  );
+  const adapter = getActiveAdapter();
+  const root = adapter?.getConversationRoot();
+  return (root && adapter?.getMessageElements(root)[0]) ?? null;
 }
 
 // estimate a scroll position for a message that's not in the dom right now.
@@ -412,27 +334,23 @@ function scrollToMessage(
     return noop;
   }
 
-  const targetKey = turnKeyFor(messages, msg);
-  const ordinals = turnOrdinals(messages);
+  const seekSupport = getActiveAdapter()?.seek;
+  const anchorIds = seekSupport?.anchorIds(messages) ?? [];
+  const targetKey = anchorIds[messages.indexOf(msg)] ?? null;
+  const ordinals = anchorRanks(anchorIds);
   const targetOrdinal = targetKey ? ordinals.get(targetKey) : undefined;
-  const canSeek =
-    !!targetKey &&
-    targetOrdinal !== undefined &&
-    !!container.querySelector("[data-turn-key]");
+  const anchors = () => seekSupport?.anchors(container) ?? [];
+  const canSeek = !!targetKey && targetOrdinal !== undefined && anchors().length > 0;
 
   // some replies (attachment-only, e.g. generated images) render without a
-  // unit wrapper or message id. the turn still carries a role heading where
-  // the reply starts, so aim there once the turn is mounted.
+  // message id. once their anchor is mounted, aim at its role heading if the
+  // site has one, else at the anchor itself.
   const resolve = (): HTMLElement | null => {
     const found = resolveTarget(msg);
     if (found || !targetKey) return found;
-    const turn = container.querySelector<HTMLElement>(
-      `[data-turn-key="${targetKey.replace(/"/g, '\\"')}"]`
-    );
-    return (
-      turn?.querySelector<HTMLElement>(`[data-conversation-role="${msg.role}"]`) ??
-      null
-    );
+    const el = anchors().find((a) => a.id === targetKey)?.el;
+    if (!el) return null;
+    return el.querySelector<HTMLElement>(`[data-conversation-role="${msg.role}"]`) ?? el;
   };
 
   let cancelCurrent: () => void = noop;
@@ -451,9 +369,10 @@ function scrollToMessage(
       targetKey: targetKey!,
       targetOrdinal: targetOrdinal!,
       ordinals,
+      anchors,
       resolve,
       onFound: () => {
-        dbg("seek: found", msg.id, resolve()?.getAttribute("data-chatgpt-search-unit-key"));
+        dbg("seek: found", msg.id);
         tween();
       },
       onGiveUp: (reason) => dbg("seek gave up:", reason, msg.id),
@@ -658,7 +577,11 @@ export function Minimap({ adapter, settings }: Props) {
       const vw = window.innerWidth;
       // a stale 0-width <main> would make everything look "right of main"
       // and the chat column itself would pass as a side panel
-      const main = activeMain();
+      const main =
+        getActiveAdapter()?.getConversationRoot()?.closest<HTMLElement>("main") ??
+        Array.from(document.querySelectorAll<HTMLElement>("main")).find(
+          (m) => m.getBoundingClientRect().width > 0
+        );
       if (!main) return null;
       const mainR = main.getBoundingClientRect();
       const candidates = document.querySelectorAll<HTMLElement>("aside, div");
@@ -744,6 +667,7 @@ export function Minimap({ adapter, settings }: Props) {
     if (isScanning) return;
     // reset whenever the cache state changes (chat switch or scan completion)
     setShowScanOffer(false);
+    if (!adapter.offersScan) return;
     if (!cacheLoaded) return;
     if (cacheState?.fullyScanned) return;
     if (cacheState?.offerDismissed) return;
@@ -762,7 +686,9 @@ export function Minimap({ adapter, settings }: Props) {
       // current search-unit-key selector; fall back to legacy testid.
       let maxDomTurn = 0;
       let domTurns = 0;
-      const unitEls = threadScope().querySelectorAll("[data-chatgpt-search-unit-key]");
+      const unitEls = (adapter.getConversationRoot() ?? document).querySelectorAll<HTMLElement>(
+        "[data-chatgpt-search-unit-key]"
+      );
       if (unitEls.length > 0) {
         unitEls.forEach((el) => {
           domTurns++;
@@ -821,7 +747,7 @@ export function Minimap({ adapter, settings }: Props) {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [cacheLoaded, cacheState, messages, markFullyScanned, isScanning]);
+  }, [adapter, cacheLoaded, cacheState, messages, markFullyScanned, isScanning]);
 
   // distance-based scan: walk down the conversation one viewport at a
   // time, waiting on each step for chatgpt's lazy-load to settle before
@@ -1264,50 +1190,10 @@ export function Minimap({ adapter, settings }: Props) {
       // lands somewhere between the two targets (worst on long jumps).
       tweenCancelRef.current?.();
 
-      // outline the message body (chatgpt's `[data-message-author-role]`
-      // element) rather than the whole conversation-turn wrapper, which
-      // also includes the role label and action row and produces a much
-      // baggier outline than feels right. for user messages we dig one
-      // level deeper to find the bubble, since the role wrapper spans the
-      // full column even when the bubble itself is only a few words wide.
-      const findBubble = (el: HTMLElement): HTMLElement => {
-        const outerWidth = el.offsetWidth;
-        const text = el.textContent || "";
-        if (!text || outerWidth === 0) return el;
-        // first descendant whose width is MEANINGFULLY narrower (>=8%) AND
-        // still contains effectively all the message text. the threshold
-        // skips intermediate full-width wrappers that are only marginally
-        // narrower because of parent padding — we want the actual bubble
-        // (user msgs) or, for a short assistant reply, the prose <p> sized
-        // to its text. long full-width content has no match and we fall
-        // back to the role element so the glow spans the column naturally.
-        const tightCap = outerWidth * 0.92;
-        for (const child of Array.from(el.querySelectorAll("*"))) {
-          if (!(child instanceof HTMLElement)) continue;
-          const w = child.offsetWidth;
-          if (w <= 0 || w >= tightCap) continue;
-          const childText = child.textContent || "";
-          if (childText.length < text.length * 0.9) continue;
-          return child;
-        }
-        return el;
-      };
-
+      // outline the message body rather than the whole wrapper, which also
+      // holds the role label and action row and makes a baggy outline
       const applyHighlight = (turn: HTMLElement) => {
-        // prefer the current dom's semantic bodies so the outline hugs the
-        // message bubble, not the surrounding chrome; legacy selector kept
-        // as a fallback for users on the pre-rewrite client.
-        const role =
-          turn.querySelector<HTMLElement>(
-            "[data-user-message-bubble], [data-markdown-copy='contents'], [data-dil-message-id], [data-message-author-role]"
-          ) ?? turn;
-        // the new dom's user bubble is already the visual bubble, so
-        // descending further only insets the outline by its own padding.
-        // findBubble is still needed for the legacy role wrapper, which
-        // spanned the full column with the bubble nested inside.
-        const target = role.hasAttribute("data-user-message-bubble")
-          ? role
-          : findBubble(role);
+        const target = adapter.highlightTarget?.(turn) ?? findBubble(turn);
         // clear any in-flight highlight on other messages so a rapid sequence
         // of jumps fades the old ones out as the new one fades in, rather
         // than leaving a trail of overlapping highlights.
@@ -1603,19 +1489,15 @@ export function Minimap({ adapter, settings }: Props) {
   // walk the live dom for the currently-open chat and grab full message text
   // for every bookmarked message. cache only stores 160-char previews so the
   // dom is the only place to get the rest; non-open chats fall back to the
-  // preview inside the exporter. dug into [data-message-author-role] to skip
-  // role labels and action rows.
+  // preview inside the exporter. the adapter's text skips role labels and
+  // action rows.
   const buildLiveText = useCallback((): Record<string, Record<string, string>> => {
     if (!convId) return {};
     const out: Record<string, string> = {};
     for (const msg of messages) {
       const el = msg.element;
       if (!el || !document.contains(el)) continue;
-      const root =
-        el.querySelector<HTMLElement>(
-          "[data-user-message-bubble], [data-markdown-copy='contents'], [data-dil-message-id], [data-message-author-role]"
-        ) ?? el;
-      const text = (root.textContent || "").trim();
+      const text = adapter.getMessageText(el).trim();
       if (!text) continue;
       const k = bookmarkKey(convId, msg.domAnchor, msg.chatgptMsgId);
       if (k && bookmarks[k]) out[k] = text;
@@ -1623,7 +1505,7 @@ export function Minimap({ adapter, settings }: Props) {
       if (legacy && bookmarks[legacy]) out[legacy] = text;
     }
     return { [convId]: out };
-  }, [convId, messages, bookmarks]);
+  }, [adapter, convId, messages, bookmarks]);
 
   if (!isDesktop) {
     // mobile/narrow viewport: rail is hidden, but the export dialog can still
@@ -1729,7 +1611,7 @@ export function Minimap({ adapter, settings }: Props) {
     const bm = bookmarkFor(msg);
     if (bm?.name) return bm.name;
     const text = (msg.textPreview || "").trim();
-    if (!text) return msg.role === "user" ? "Your message" : "ChatGPT";
+    if (!text) return msg.role === "user" ? "Your message" : adapter.displayName;
     const sentenceEnd = text.search(/[.!?\n]/);
     const sentence =
       sentenceEnd > 4 && sentenceEnd < 80
@@ -1885,6 +1767,7 @@ export function Minimap({ adapter, settings }: Props) {
             onMouseLeave={handleHoverEnd}
           >
             <PreviewCard
+              assistant={adapter.displayName}
               msg={visible[hoverIdx]}
               index={messages.indexOf(visible[hoverIdx])}
               total={messages.length}
@@ -1901,6 +1784,7 @@ export function Minimap({ adapter, settings }: Props) {
 
         {editorIdx !== -1 && visible[editorIdx] && (
           <BookmarkEditor
+            assistant={adapter.displayName}
             msg={visible[editorIdx]}
             existing={bookmarkFor(visible[editorIdx])}
             top={markerTop(editorIdx, visible.length)}

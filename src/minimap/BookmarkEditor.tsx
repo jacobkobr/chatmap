@@ -9,6 +9,8 @@ interface Props {
   onSave: (patch: MessageBookmark) => void;
   onDelete: () => void;
   onClose: () => void;
+  // the assistant's name on this site
+  assistant: string;
 }
 
 const NAME_MAX = 48;
@@ -37,6 +39,7 @@ export function BookmarkEditor({
   onSave,
   onDelete,
   onClose,
+  assistant,
 }: Props) {
   const [hue, setHue] = useState<number>(colorToHue(existing?.color));
   const [name, setName] = useState(existing?.name ?? "");
@@ -84,7 +87,7 @@ export function BookmarkEditor({
     onSave(patch);
   }
 
-  const roleLabel = msg.role === "user" ? "You" : "ChatGPT";
+  const roleLabel = msg.role === "user" ? "You" : assistant;
   const previewColor = hue >= 0 ? hueToColor(hue) : "#94a3b8";
 
   return (

@@ -1,6 +1,7 @@
 import type { CachedMarker, ConvCache } from "../shared/types";
 import { MARKER_CACHE_STORAGE_KEY, BOOKMARKS_STORAGE_KEY } from "../shared/constants";
 import { isExtensionAlive } from "../shared/extensionContext";
+import { siteForHost } from "../shared/sites";
 
 type CacheMap = Record<string, ConvCache>;
 
@@ -69,6 +70,7 @@ export async function saveCache(
       all[convId] = {
         ...prev,
         ...patch,
+        site: siteForHost(location.hostname) ?? prev.site,
         lastUpdated: Date.now(),
       };
       // bookmark keys are `${convId}|${anchor}`

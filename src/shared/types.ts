@@ -63,6 +63,8 @@ export interface ConvCache {
   fullyScanned: boolean;
   // true when the user dismissed the scan offer for this conversation
   offerDismissed: boolean;
+  // which site the chat lives on (SiteId); missing on chatgpt-era entries
+  site?: string;
 }
 
 export type AccentColor = "gray" | "white" | "blue" | "purple" | "green" | "orange" | "pink" | "sparkle" | "custom";

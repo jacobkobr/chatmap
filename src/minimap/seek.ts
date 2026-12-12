@@ -1,17 +1,15 @@
-import type { ChatMessageRecord } from "../shared/types";
-
-// chatgpt's thread is virtualized: only turns near the viewport exist in the
-// dom, and older history isn't even part of the scroll range until the top
-// is reached and another batch gets prepended. so an unmounted message has
-// no position we can compute up front. instead we steer toward it: compare
-// the target's turn against the turns currently rendered, jump, let the
-// virtualizer render, repeat. each rendered turn is a [data-turn-key] whose
-// value is the uuid of the user message that opens it.
+// chatgpt and claude virtualize long threads: only messages near the
+// viewport exist in the dom, and older history isn't even part of the scroll
+// range until the top is reached and another batch gets prepended. so an
+// unmounted message has no position we can compute up front. instead we
+// steer toward it: compare the target's anchor (a turn or a message, per
+// site) with the anchors rendered right now, jump, let the page render,
+// repeat.
 
 const SEEK_MAX_MS = 20000;
 const SETTLE_MS = 30;
 const HISTORY_WAIT_MS = 5000;
-const MIN_TURN_PX = 160;
+const MIN_STEP_PX = 160;
 
 // opt-in trace for bug reports: localStorage.chatmapDebug = "1"
 export function dbg(...args: unknown[]): void {
@@ -22,29 +20,11 @@ export function dbg(...args: unknown[]): void {
   }
 }
 
-// ordinal of every turn, keyed by its turn key.
-export function turnOrdinals(messages: ChatMessageRecord[]): Map<string, number> {
+// rank of every anchor in conversation order (first appearance wins)
+export function anchorRanks(anchorIds: (string | null)[]): Map<string, number> {
   const out = new Map<string, number>();
-  for (const m of messages) {
-    if (m.role === "user" && m.chatgptMsgId && !out.has(m.chatgptMsgId)) {
-      out.set(m.chatgptMsgId, out.size);
-    }
-  }
+  for (const id of anchorIds) if (id && !out.has(id)) out.set(id, out.size);
   return out;
-}
-
-// turn key the message lives in: its own uuid for a user message, the
-// nearest preceding user message's uuid for an assistant reply.
-export function turnKeyFor(
-  messages: ChatMessageRecord[],
-  msg: ChatMessageRecord
-): string | null {
-  const idx = messages.findIndex((m) => m.id === msg.id);
-  for (let i = idx; i >= 0; i--) {
-    const m = messages[i];
-    if (m.role === "user" && m.chatgptMsgId) return m.chatgptMsgId;
-  }
-  return null;
 }
 
 export type SeekStep =
@@ -53,22 +33,27 @@ export type SeekStep =
   | { kind: "down"; px: number }
   | { kind: "lost" };
 
-// decide the next move from the rendered turn ordinals. distance is the
-// turn gap times the average rendered turn height — rough, but every step
-// re-measures, so it converges even when turn heights vary 10x.
+// decide the next move from the rendered anchor ranks. distance is the gap
+// times the average rendered anchor height — rough, but every step
+// re-measures, so it converges even when heights vary 10x. the rendered set
+// can have a hole (claude keeps the last few messages mounted below the
+// window), so steer from the nearest rendered anchor below the target.
 export function planSeek(
   target: number,
   rendered: number[],
-  avgTurnPx: number
+  avgAnchorPx: number
 ): SeekStep {
   if (rendered.length === 0) return { kind: "lost" };
   if (rendered.includes(target)) return { kind: "here" };
-  const min = Math.min(...rendered);
-  const max = Math.max(...rendered);
-  const px = Math.max(avgTurnPx, MIN_TURN_PX);
-  if (target < min) return { kind: "up", px: (min - target) * px };
-  if (target > max) return { kind: "down", px: (target - max) * px };
-  return { kind: "lost" };
+  const px = Math.max(avgAnchorPx, MIN_STEP_PX);
+  let below = -Infinity;
+  let above = Infinity;
+  for (const r of rendered) {
+    if (r < target && r > below) below = r;
+    if (r > target && r < above) above = r;
+  }
+  if (below === -Infinity) return { kind: "up", px: (above - target) * px };
+  return { kind: "down", px: (target - below) * px };
 }
 
 interface SeekOptions {
@@ -76,10 +61,11 @@ interface SeekOptions {
   targetKey: string;
   targetOrdinal: number;
   ordinals: Map<string, number>;
+  anchors: () => { id: string; el: HTMLElement }[];
   resolve: () => HTMLElement | null;
   onFound: () => void;
   onGiveUp: (reason: string) => void;
-  // true while we're parked at the top waiting on chatgpt to page in
+  // true while we're parked at the top waiting on the site to page in
   // older history — the slow part, worth telling the user about.
   onLoadingHistory?: (loading: boolean) => void;
 }
@@ -140,7 +126,7 @@ export function seekVirtualized(o: SeekOptions): () => void {
     if (o.resolve()) return finish(true);
     if (Date.now() > deadline) return finish(false, "timeout");
 
-    // waiting on chatgpt to prepend the next batch of older history
+    // waiting on the site to prepend the next batch of older history
     if (historyFrom >= 0) {
       if (container.scrollHeight > historyFrom) {
         dbg("seek: history batch landed", historyFrom, "->", container.scrollHeight);
@@ -152,29 +138,25 @@ export function seekVirtualized(o: SeekOptions): () => void {
       }
     }
 
-    const turns = Array.from(
-      container.querySelectorAll<HTMLElement>("[data-turn-key]")
-    );
+    const anchors = o.anchors();
     const rendered: number[] = [];
     let heightSum = 0;
-    for (const t of turns) {
-      const ord = o.ordinals.get(t.getAttribute("data-turn-key") ?? "");
+    for (const a of anchors) {
+      const ord = o.ordinals.get(a.id);
       if (ord === undefined) continue;
       rendered.push(ord);
-      heightSum += t.getBoundingClientRect().height;
+      heightSum += a.el.getBoundingClientRect().height;
     }
     const avg = rendered.length ? heightSum / rendered.length : 0;
     const plan = planSeek(o.targetOrdinal, rendered, avg * damp);
     dbg("seek:", plan.kind, "target", o.targetOrdinal, "rendered", rendered, "top", Math.round(container.scrollTop));
 
-    if (plan.kind === "lost") return finish(false, "no rendered turns to steer by");
+    if (plan.kind === "lost") return finish(false, "no rendered anchors to steer by");
 
     if (plan.kind === "here") {
-      // the turn is mounted but the message itself didn't resolve yet —
-      // give react a few frames, then bring the turn into view and retry.
-      const turn = container.querySelector<HTMLElement>(
-        `[data-turn-key="${o.targetKey.replace(/"/g, '\\"')}"]`
-      );
+      // the anchor is mounted but the message itself didn't resolve yet —
+      // give the page a few frames, then bring the anchor into view and retry.
+      const turn = anchors.find((a) => a.id === o.targetKey)?.el;
       if (turn && hereTries++ === 2) turn.scrollIntoView({ block: "start" });
       if (hereTries > 8) return finish(false, "turn mounted but message not found");
       return later();

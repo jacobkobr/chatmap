@@ -54,7 +54,9 @@ let bookmarkBtns: BookmarkButtonsHandle | null = null;
 // start-or-update the inline bookmark star injected into chatgpt's own
 // action row. idempotent — safe to call on every settings change.
 function syncBookmarkButtons(settings: ChatMapSettings) {
-  if (!bookmarkBtns) bookmarkBtns = startBookmarkButtons(settings);
+  const adapter = getActiveAdapter();
+  if (!adapter) return;
+  if (!bookmarkBtns) bookmarkBtns = startBookmarkButtons(adapter, settings);
   else bookmarkBtns.updateSettings(settings);
 }
 

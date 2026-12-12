@@ -8,8 +8,10 @@ interface Props {
   bookmark?: MessageBookmark;
   onDeleteBookmark?: () => void;
   // short live status shown under the text, e.g. while a jump waits on
-  // chatgpt to page in older history
+  // the site to page in older history
   status?: string;
+  // the assistant's name on this site
+  assistant: string;
 }
 
 const BADGE_ICONS: Record<string, string> = {
@@ -19,7 +21,7 @@ const BADGE_ICONS: Record<string, string> = {
   long: "≡",
 };
 
-export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark, status }: Props) {
+export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark, status, assistant }: Props) {
   const badges = featureLabels(msg);
   const cardClass = bookmark ? "preview-card preview-card--bookmarked" : "preview-card";
   // only ChatGPT replies show a role label — user turns are obvious from
@@ -80,7 +82,7 @@ export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark, sta
         <div className="preview-header">
           <span className="preview-header-left">
             <span className={`preview-role preview-role--${msg.role}`}>
-              ChatGPT
+              {assistant}
             </span>
             {badgeRow}
           </span>
@@ -112,7 +114,7 @@ export function PreviewCard({ msg, index, total, bookmark, onDeleteBookmark, sta
 
       {/* user previews keep the badge row below since they have no
           header to dock it into. assistant previews show badges inline
-          next to "ChatGPT" above. */}
+          next to the assistant's name above. */}
       {!showRoleLabel && badgeRow}
 
       <p className="preview-text">{msg.textPreview}</p>

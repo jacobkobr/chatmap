@@ -9,7 +9,6 @@ import { debounce, generateId, cleanPreviewText } from "../shared/utils";
 import { PREVIEW_CHAR_LIMIT, DEBOUNCE_MS } from "../shared/constants";
 import { getConversationId } from "../storage/bookmarks";
 import { loadCache, saveCache, projectMarkers } from "../storage/markerCache";
-import { activeThread } from "../adapters/chatgptThread";
 
 function buildRecords(
   adapter: ChatSiteAdapter,
@@ -28,42 +27,9 @@ function buildRecords(
       el.dataset.chatmapId = id;
     }
 
-    // sort key — turn number parsed from the current search-unit-key
-    // (`fallback-turn-{N}:…`), or from the legacy conversation-turn-N
-    // testid, or discovery order.
-    if (!el.dataset.chatmapOrder) {
-      const unitN = el.getAttribute("data-chatgpt-search-unit-key")?.match(/-turn-(\d+)/);
-      if (unitN) {
-        el.dataset.chatmapOrder = unitN[1];
-      } else {
-        const m = el.getAttribute("data-testid")?.match(/(\d+)$/);
-        el.dataset.chatmapOrder = m ? m[1] : String(Date.now() + i);
-      }
-    }
-
-    // canonical dom anchor — survives react re-renders that drop our
-    // stamped dataset attributes. prefer the current search-unit-key
-    // (stable across virtualization and rebuilds, encodes role); fall back
-    // to the legacy conversation-turn-N testid.
-    const domAnchor =
-      el.getAttribute("data-chatgpt-search-unit-key") ??
-      el.getAttribute("data-testid") ??
-      undefined;
-
-    // chatgpt's internal message uuid. new dom stamps it (space-separated
-    // when a response was internally collapsed from several nodes) on the
-    // wrapper's data-chatgpt-search-message-ids. assistant bodies also
-    // carry data-dil-message-id. legacy dom nested data-message-id under
-    // [data-message-author-role].
-    const msgIdsAttr = el.getAttribute("data-chatgpt-search-message-ids");
-    const firstMsgId = msgIdsAttr?.split(/\s+/).find((s) => s.length > 0);
-    const innerDil = el.querySelector<HTMLElement>("[data-dil-message-id]");
-    const innerLegacy = el.querySelector<HTMLElement>("[data-message-author-role]");
-    const chatgptMsgId =
-      firstMsgId ??
-      innerDil?.getAttribute("data-dil-message-id") ??
-      innerLegacy?.getAttribute("data-message-id") ??
-      undefined;
+    // the site's message id, a dom anchor to re-find the node after a
+    // re-render, and a sort key for when no api order is known
+    const { msgId: chatgptMsgId, anchor: domAnchor, order } = adapter.getMessageIds(el);
 
     // use adapter.getMessageText (targets prose/markdown container) for the
     // preview so we skip the surrounding role labels and reasoning chips,
@@ -72,8 +38,6 @@ function buildRecords(
     const preview = cleaned.slice(0, PREVIEW_CHAR_LIMIT);
 
     const rect = el.getBoundingClientRect();
-    const orderStr = el.dataset.chatmapOrder;
-    const order = orderStr ? parseInt(orderStr) : undefined;
     return {
       id,
       role: adapter.getMessageRole(el),
@@ -99,12 +63,8 @@ function isStreamingNow(): boolean {
   );
 }
 
-function isNearBottom(): boolean {
-  // current chatgpt uses `.thread-scroll-container`; legacy build nests the
-  // scroll node under `main [class*='react-scroll-to-bottom']`.
-  const container =
-    activeThread() ??
-    document.querySelector<HTMLElement>("main [class*='react-scroll-to-bottom'] > div > div");
+function isNearBottom(adapter: ChatSiteAdapter): boolean {
+  const container = adapter.getScrollContainer();
   if (container) return container.scrollHeight - container.scrollTop - container.clientHeight < 300;
   return document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 300;
 }
@@ -335,7 +295,14 @@ export function useMessageIndex(
         // shifts markers when live records replace api-seeded ones. applies
         // whether or not the node was re-keyed: a node stamped on an earlier
         // pass would otherwise overwrite the api order with its own guess.
-        if (existing && existing !== fresh && existing.order !== undefined) {
+        // sites without an api read their order from the page on every
+        // walk, so for them the fresh value is the right one.
+        if (
+          adapter.loadConversation &&
+          existing &&
+          existing !== fresh &&
+          existing.order !== undefined
+        ) {
           fresh.order = existing.order;
           fresh.element.dataset.chatmapOrder = String(existing.order);
         }
@@ -396,7 +363,7 @@ export function useMessageIndex(
     // mark new messages unread if user isn't at the bottom
     const prevIds = new Set(messagesRef.current.map((m) => m.id));
     const appeared = sorted.filter((r) => !prevIds.has(r.id));
-    if (appeared.length > 0 && !isNearBottom()) {
+    if (appeared.length > 0 && !isNearBottom(adapter)) {
       setUnreadIds((prev) => {
         const next = new Set(prev);
         appeared.forEach((r) => next.add(r.id));

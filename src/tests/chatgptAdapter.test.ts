@@ -72,3 +72,18 @@ describe("chatgptAdapter.getMessageRole", () => {
     expect(chatgptAdapter.getMessageRole(el)).toBe("user");
   });
 });
+
+describe("chatgptAdapter.seek.anchorIds", () => {
+  const rec = (role: "user" | "assistant", id?: string) =>
+    ({ id: id ?? "x", role, chatgptMsgId: id, textPreview: "", fullTextLength: 0, features: [], top: 0, height: 0 });
+
+  // a turn is keyed by the user message that opens it
+  it("maps each message to its opening user message", () => {
+    const msgs = [rec("user", "U1"), rec("assistant", "A1"), rec("user", "U2"), rec("assistant", "A2"), rec("assistant", "A2b")];
+    expect(chatgptAdapter.seek!.anchorIds(msgs)).toEqual(["U1", "U1", "U2", "U2", "U2"]);
+  });
+
+  it("has no anchor before the first user message", () => {
+    expect(chatgptAdapter.seek!.anchorIds([rec("assistant", "A0")])).toEqual([null]);
+  });
+});

@@ -377,7 +377,7 @@ function OptionsApp() {
         />
 
         <Toggle
-          label="ChatGPT responses"
+          label="Assistant responses"
           checked={settings.showAssistantMessages}
           onChange={(v) => update({ showAssistantMessages: v })}
         />

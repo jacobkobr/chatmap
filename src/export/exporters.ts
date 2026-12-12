@@ -5,6 +5,7 @@ import type {
   MessageBookmark,
 } from "../shared/types";
 import { safeColor } from "../shared/utils";
+import { siteOf } from "../shared/sites";
 
 export type ExportFormat = "markdown" | "html" | "json" | "pdf";
 // "bookmarks" — only chats with bookmarks, only the bookmarked messages.
@@ -21,9 +22,9 @@ export interface ExportOptions {
   barebones: boolean;
 }
 
-function roleLabel(role: string): string {
+function roleLabel(role: string, assistant: string): string {
   if (role === "user") return "You";
-  if (role === "assistant") return "ChatGPT";
+  if (role === "assistant") return assistant;
   return role.charAt(0).toUpperCase() + role.slice(1);
 }
 
@@ -50,6 +51,8 @@ export interface ExportGroup {
   // name, then first cached marker preview, then the convId hash.
   label: string;
   link: string;
+  // the assistant's name on the site this chat lives on
+  assistant: string;
   bookmarks: ExportBookmark[];
 }
 
@@ -109,10 +112,12 @@ export function gatherExportData(
       label = markers[0].textPreview.slice(0, 60);
     else label = `conversation ${convId.slice(0, 8)}`;
 
+    const site = siteOf(caches[convId]?.site);
     groups.push({
       convId,
       label,
-      link: `https://chatgpt.com/c/${convId}`,
+      link: site.link(convId),
+      assistant: site.name,
       bookmarks: items,
     });
   }
@@ -178,10 +183,12 @@ export function gatherChatsData(
       label = markers[0].textPreview.slice(0, 60);
     else label = `conversation ${convId.slice(0, 8)}`;
 
+    const site = siteOf(caches[convId]?.site);
     groups.push({
       convId,
       label,
-      link: `https://chatgpt.com/c/${convId}`,
+      link: site.link(convId),
+      assistant: site.name,
       bookmarks: items,
     });
   }
@@ -233,7 +240,7 @@ export function toMarkdown(
         lines.push("");
       }
       for (const b of items) {
-        lines.push(`**${roleLabel(b.role)}:** ${cleanText(b.text)}`);
+        lines.push(`**${roleLabel(b.role, g.assistant)}:** ${cleanText(b.text)}`);
         lines.push("");
       }
     }
@@ -330,7 +337,7 @@ function renderHtmlBody(groups: ExportGroup[], opts: ExportOptions): string {
           .join("");
         parts.push(
           `<article class="bm bm--barebones"><p class="role"><strong>${escapeHtml(
-            roleLabel(b.role)
+            roleLabel(b.role, g.assistant)
           )}:</strong></p>${body}</article>`
         );
       }

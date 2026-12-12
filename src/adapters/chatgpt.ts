@@ -1,19 +1,10 @@
-import type { ChatSiteAdapter, ApiMessage } from "./types";
-import type { ChatMessageRole, ChatMessageFeature } from "../shared/types";
+import type { ChatSiteAdapter, ApiMessage, MessageIds } from "./types";
+import type { ChatMessageRole, ChatMessageRecord } from "../shared/types";
 import { safeTextContent } from "../shared/utils";
+import { findBubble, isScrollable, cssEscape } from "../shared/dom";
 import { activeThread } from "./chatgptThread";
-import { LONG_ANSWER_THRESHOLD } from "../shared/constants";
-
-// lightweight feature detection over plain text. live dom-walked records
-// use richer element-based heuristics; for api-loaded records we only have
-// the parts text, so we infer code/link from markdown signals.
-function detectFeaturesFromText(text: string): ChatMessageFeature[] {
-  const features: ChatMessageFeature[] = [];
-  if (/```/.test(text)) features.push("code");
-  if (/\bhttps?:\/\/\S+/i.test(text)) features.push("link");
-  if (text.length > LONG_ANSWER_THRESHOLD) features.push("long-answer");
-  return features;
-}
+import { SITES } from "../shared/sites";
+import { detectFeaturesFromText, detectFeaturesFromElement } from "./common";
 
 // fetch the conversation tree from chatgpt's own backend. uses the page's
 // existing auth session (cookie + bearer token from /api/auth/session) —
@@ -166,15 +157,86 @@ function keepOutermost(els: HTMLElement[]): HTMLElement[] {
   return els.filter((el) => !els.some((o) => o !== el && o.contains(el)));
 }
 
+// discovery counter for turns with no parseable number
+let discoverySeq = 0;
+
+// mirrors chatgpt's own small action-row buttons so the star inherits their
+// hover state, focus ring and hit area. `shrink-0` matters on assistant rows:
+// those use flex-wrap with a max width, and other extensions' buttons fill
+// the row, so without it the star can collapse to 0 or wrap below.
+const STAR_CLASS =
+  "no-drag cursor-interaction items-center select-none shrink-0 " +
+  "focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-0 " +
+  "whitespace-nowrap flex border gap-1 rounded-full electron:rounded-md " +
+  "text-tertiary not-disabled:not-aria-disabled:hover:bg-primary-ghost-hover " +
+  "border-transparent electron:p-1 flex items-center justify-center p-0.5";
+
+function idsFromWrapper(wrapper: HTMLElement): Pick<MessageIds, "msgId" | "anchor"> {
+  const first = wrapper
+    .getAttribute("data-chatgpt-search-message-ids")
+    ?.split(/\s+/)
+    .find((s) => s.length > 0);
+  const dil = wrapper
+    .querySelector<HTMLElement>(`[${ASSISTANT_MSG_ID}]`)
+    ?.getAttribute(ASSISTANT_MSG_ID);
+  return {
+    msgId: first ?? dil ?? undefined,
+    anchor: wrapper.getAttribute(UNIT_KEY) ?? undefined,
+  };
+}
+
+// which message an action row belongs to. user rows sit inside the unit
+// wrapper; assistant rows are a sibling of the body inside a shared turn
+// container, so walk back through prior siblings for the nearest wrapper.
+function messageForActionRow(row: HTMLElement): Pick<MessageIds, "msgId" | "anchor"> | null {
+  const direct = row.closest<HTMLElement>(`[${UNIT_KEY}]`);
+  if (direct) return idsFromWrapper(direct);
+
+  let node: Element | null = row;
+  while (node && node.parentElement) {
+    for (let sib = node.previousElementSibling; sib; sib = sib.previousElementSibling) {
+      if (sib instanceof HTMLElement && sib.hasAttribute(UNIT_KEY)) return idsFromWrapper(sib);
+      const nested = sib.querySelectorAll<HTMLElement>(`[${UNIT_KEY}]`);
+      if (nested.length > 0) return idsFromWrapper(nested[nested.length - 1]);
+    }
+    node = node.parentElement;
+  }
+
+  const legacy = row.closest<HTMLElement>("[data-testid^='conversation-turn-']");
+  if (legacy) {
+    return {
+      msgId:
+        legacy.querySelector<HTMLElement>("[data-message-author-role]")?.getAttribute("data-message-id") ??
+        undefined,
+      anchor: legacy.getAttribute("data-testid") ?? undefined,
+    };
+  }
+  return null;
+}
+
 const chatgptAdapter: ChatSiteAdapter = {
   id: "chatgpt",
-  displayName: "ChatGPT",
+  displayName: SITES.chatgpt.name,
 
   matchesLocation(location: Location): boolean {
     return (
       location.hostname === "chatgpt.com" ||
       location.hostname === "chat.openai.com"
     );
+  },
+
+  getScrollContainer(): HTMLElement | null {
+    const thread = activeThread();
+    if (thread && isScrollable(thread)) return thread;
+    // pre-rewrite chatgpt dom
+    const root = document.querySelector<HTMLElement>("[data-scroll-root]");
+    if (root && isScrollable(root)) return root;
+    // older: react-scroll-to-bottom's first scrolling child
+    const rtb = document.querySelector<HTMLElement>("[class*='react-scroll-to-bottom']");
+    for (const child of Array.from(rtb?.children ?? [])) {
+      if (child instanceof HTMLElement && isScrollable(child)) return child;
+    }
+    return null;
   },
 
   getConversationRoot(): HTMLElement | null {
@@ -291,18 +353,87 @@ const chatgptAdapter: ChatSiteAdapter = {
     return safeTextContent(element);
   },
 
-  getMessageFeatures(element: HTMLElement, text: string): ChatMessageFeature[] {
-    const features: ChatMessageFeature[] = [];
-    if (element.querySelector("pre, code")) features.push("code");
-    if (element.querySelector("a[href]")) features.push("link");
-    if (element.querySelector("img, picture, video")) features.push("image");
-    if (element.querySelector("[data-testid*='source'], cite, [class*='source']"))
-      features.push("source");
-    if (element.querySelector("svg[aria-label*='attachment'], [data-testid*='file']"))
-      features.push("attachment");
-    if (text.length > LONG_ANSWER_THRESHOLD) features.push("long-answer");
-    return features;
+  getMessageFeatures: detectFeaturesFromElement,
+
+  getMessageIds(el: HTMLElement): MessageIds {
+    // sort key: turn number from the legacy unit key / conversation-turn-N
+    // testid, else discovery order. stamped once so re-renders keep it.
+    if (!el.dataset.chatmapOrder) {
+      const unitN = el.getAttribute(UNIT_KEY)?.match(/-turn-(\d+)/);
+      const testN = el.getAttribute("data-testid")?.match(/(\d+)$/);
+      el.dataset.chatmapOrder = unitN?.[1] ?? testN?.[1] ?? String(Date.now() + discoverySeq++);
+    }
+    // message uuid: space-separated list on the wrapper (several when a reply
+    // was collapsed internally), the assistant body's dil id, or legacy
+    const legacyId = el
+      .querySelector<HTMLElement>("[data-message-author-role]")
+      ?.getAttribute("data-message-id");
+    const { msgId, anchor } = idsFromWrapper(el);
+    return {
+      msgId: msgId ?? legacyId ?? undefined,
+      anchor: anchor ?? el.getAttribute("data-testid") ?? undefined,
+      order: parseInt(el.dataset.chatmapOrder),
+    };
   },
+
+  findMessageElement(msg: ChatMessageRecord): HTMLElement | null {
+    if (msg.chatgptMsgId) {
+      const id = cssEscape(msg.chatgptMsgId);
+      // wrapper carries a space-separated id list; `~=` matches one token
+      const byUnit = document.querySelector<HTMLElement>(`[data-chatgpt-search-message-ids~="${id}"]`);
+      if (byUnit) return byUnit;
+      // assistant body: climb to the wrapper so the scroll offset covers the
+      // whole message block
+      const byDil = document.querySelector<HTMLElement>(`[${ASSISTANT_MSG_ID}="${id}"]`);
+      if (byDil) return byDil.closest<HTMLElement>(`[${UNIT_KEY}]`) ?? byDil;
+      const legacy = document.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      if (legacy) return legacy.closest<HTMLElement>("[data-testid^='conversation-turn-']") ?? legacy;
+    }
+    if (msg.domAnchor) {
+      const a = cssEscape(msg.domAnchor);
+      return (
+        document.querySelector<HTMLElement>(`[${UNIT_KEY}="${a}"]`) ??
+        document.querySelector<HTMLElement>(`[data-testid="${a}"]`)
+      );
+    }
+    return null;
+  },
+
+  highlightTarget(turn: HTMLElement): HTMLElement {
+    const body =
+      turn.querySelector<HTMLElement>(
+        `[${USER_BUBBLE}], [${ASSISTANT_CONTENT}='contents'], [${ASSISTANT_MSG_ID}], [data-message-author-role]`
+      ) ?? turn;
+    // the current user bubble is already the visual bubble; descending further
+    // only insets the outline by its padding. the legacy role wrapper spans
+    // the full column with the bubble nested inside.
+    return body.hasAttribute(USER_BUBBLE) ? body : findBubble(body);
+  },
+
+  // each rendered turn is a [data-turn-key] holding a user message and its
+  // reply; the key is the opening user message's uuid
+  seek: {
+    anchors: (container) =>
+      Array.from(container.querySelectorAll<HTMLElement>("[data-turn-key]")).map((el) => ({
+        id: el.getAttribute("data-turn-key") ?? "",
+        el,
+      })),
+    anchorIds(messages) {
+      let turn: string | null = null;
+      return messages.map((m) => {
+        if (m.role === "user" && m.chatgptMsgId) turn = m.chatgptMsgId;
+        return turn;
+      });
+    },
+  },
+
+  actionRows: {
+    selector: ".turn-action-controls",
+    messageFor: messageForActionRow,
+    buttonClass: STAR_CLASS,
+  },
+
+  offersScan: true,
 
   loadConversation: loadConversationFromApi,
 };
