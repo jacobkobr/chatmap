@@ -18,7 +18,17 @@ function buildRecords(
   if (elements.length === 0) return [];
 
   return elements.map((el, i) => {
-    const text = adapter.getMessageText(el);
+    const raw = adapter.getMessageText(el);
+    const features = adapter.getMessageFeatures(el, raw);
+    // media-only messages (generated images, bare uploads) have no text;
+    // label them like the api loaders do so they still get a marker
+    const text = raw.trim()
+      ? raw
+      : features.includes("image")
+      ? "[image]"
+      : features.includes("attachment")
+      ? "[attachment]"
+      : raw;
 
     // stable id per element — stamped once, survives re-renders
     let id = el.dataset.chatmapId;
@@ -44,7 +54,7 @@ function buildRecords(
       element: el,
       textPreview: preview,
       fullTextLength: text.length,
-      features: adapter.getMessageFeatures(el, text),
+      features,
       top: rect.top + window.scrollY,
       height: rect.height,
       domAnchor,
