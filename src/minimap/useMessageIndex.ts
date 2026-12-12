@@ -413,13 +413,27 @@ export function useMessageIndex(
 
     refresh();
 
+    // mutations during a jump's quiet window are deferred, not dropped: the
+    // site often pages in older history mid-jump and may then go idle, so a
+    // dropped mutation would leave those messages off the rail
+    let deferred: ReturnType<typeof setTimeout> | null = null;
     const observer = new MutationObserver(() => {
-      if (Date.now() < suppressUntilRef.current) return;
+      const wait = suppressUntilRef.current - Date.now();
+      if (wait > 0) {
+        deferred ??= setTimeout(() => {
+          deferred = null;
+          debouncedRefresh.current();
+        }, wait + 50);
+        return;
+      }
       debouncedRefresh.current();
     });
     observer.observe(document.body, { childList: true, subtree: true });
 
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (deferred) clearTimeout(deferred);
+    };
   }, [adapter, refresh]);
 
   // persist flag changes (fully scanned, offer dismissed) and reflect them
