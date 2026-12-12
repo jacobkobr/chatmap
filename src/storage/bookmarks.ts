@@ -2,20 +2,29 @@ import type { BookmarkMap, MessageBookmark } from "../shared/types";
 import { BOOKMARKS_STORAGE_KEY } from "../shared/constants";
 import { isExtensionAlive } from "../shared/extensionContext";
 
-// extract the chatgpt conversation id from the current url. used as part
-// of the bookmark key so two different chats can have bookmarks on the
-// same turn number without colliding. returns null on a fresh chat that
-// hasn't been assigned an id yet.
+// conversation id from the current url. used as part of the bookmark key
+// so two different chats can have bookmarks on the same turn without
+// colliding. null on a fresh chat that hasn't been assigned an id yet.
 //
-// chats inside a project or custom gpt nest under /g/<id>/c/<convId>, so
-// the /g/ segment is optional. the conv id alone stays the key because
-// it's globally unique — bookmarks survive a chat being moved into or
-// out of a project.
+// the id ends up in storage keys and in an authenticated api path, so only
+// a plain id charset is accepted. the conv id alone is the key because it's
+// globally unique — bookmarks survive a chat moving into or out of a
+// chatgpt project.
+const CONVERSATION_PATHS = [
+  // chatgpt, plus chats nested under a project or custom gpt
+  /^(?:\/g\/[^/]+)?\/c\/([A-Za-z0-9-]+)(?:[/?#]|$)/,
+  // claude
+  /^\/chat\/([A-Za-z0-9-]+)(?:[/?#]|$)/,
+  // gemini, optionally under a second signed-in account
+  /^(?:\/u\/\d+)?\/app\/([A-Za-z0-9]+)(?:[/?#]|$)/,
+];
+
 export function getConversationId(): string | null {
-  // the id ends up in storage keys and in an authenticated api path, so
-  // only accept the uuid-ish charset chatgpt actually uses
-  const m = location.pathname.match(/^(?:\/g\/[^/]+)?\/c\/([A-Za-z0-9-]+)(?:[/?#]|$)/);
-  return m ? m[1] : null;
+  for (const re of CONVERSATION_PATHS) {
+    const m = location.pathname.match(re);
+    if (m) return m[1];
+  }
+  return null;
 }
 
 // stable address for a bookmark. prefers the chatgpt msg uuid (canonical,

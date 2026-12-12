@@ -10,6 +10,7 @@ import type {
 import { DEFAULT_KEYBINDS, DEFAULT_SETTINGS } from "../shared/constants";
 import { formatKeybind } from "../shared/keybinds";
 import { ExportDialog } from "../export/ExportDialog";
+import { OPTIONAL_SITES, SITES } from "../shared/sites";
 import "./options.css";
 
 // canonical hex per named accent — mirrors the --accent values in options.css
@@ -236,6 +237,52 @@ function KeyRecorder({
   );
 }
 
+// chatmap always runs on chatgpt; the other sites need the user's go-ahead.
+// turning one on asks chrome for access to it, and the service worker
+// registers the content script once it's granted.
+function SiteAccess() {
+  const [allowed, setAllowed] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    const refresh = () =>
+      Promise.all(
+        OPTIONAL_SITES.map(
+          async (s) => [s.id, await chrome.permissions.contains({ origins: s.origins })] as const
+        )
+      ).then((entries) => setAllowed(Object.fromEntries(entries)));
+    refresh();
+    chrome.permissions.onAdded.addListener(refresh);
+    chrome.permissions.onRemoved.addListener(refresh);
+    return () => {
+      chrome.permissions.onAdded.removeListener(refresh);
+      chrome.permissions.onRemoved.removeListener(refresh);
+    };
+  }, []);
+
+  async function set(origins: string[], on: boolean) {
+    // permissions.onAdded / onRemoved update the toggle
+    if (on) await chrome.permissions.request({ origins });
+    else await chrome.permissions.remove({ origins });
+  }
+
+  return (
+    <section className="options-card">
+      <div className="section-title">Sites</div>
+      <p className="section-note">
+        chatmap always runs on ChatGPT. Turn on other sites to use it there too.
+      </p>
+      {OPTIONAL_SITES.map((s) => (
+        <Toggle
+          key={s.id}
+          label={SITES[s.id].name}
+          checked={!!allowed[s.id]}
+          onChange={(v) => void set(s.origins, v)}
+        />
+      ))}
+    </section>
+  );
+}
+
 function OptionsApp() {
   const [settings, setSettings] = useState<ChatMapSettings>(DEFAULT_SETTINGS);
   const [loaded, setLoaded] = useState(false);
@@ -366,6 +413,8 @@ function OptionsApp() {
           </button>
         </div>
       </section>
+
+      <SiteAccess />
 
       <section className="options-card">
         <div className="section-title">Markers</div>

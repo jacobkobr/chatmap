@@ -1,6 +1,8 @@
 import { createRoot } from "react-dom/client";
 import { getActiveAdapter, registerAdapter } from "../adapters/registry";
 import chatgptAdapter from "../adapters/chatgpt";
+import claudeAdapter from "../adapters/claude";
+import geminiAdapter from "../adapters/gemini";
 import { createShadowHost } from "./shadowRoot";
 import { injectHighlightStyle, injectNativeTocHider, teardown } from "./cleanup";
 import { watchNavigation } from "./navigation";
@@ -44,6 +46,8 @@ function applyAccent(host: HTMLElement, settings: ChatMapSettings) {
 }
 
 registerAdapter(chatgptAdapter);
+registerAdapter(claudeAdapter);
+registerAdapter(geminiAdapter);
 
 let reactRoot: ReturnType<typeof createRoot> | null = null;
 let stopWatchingSettings: (() => void) | null = null;
@@ -207,11 +211,17 @@ function showReloadNotice(): void {
   document.body.appendChild(el);
 }
 
-init();
+// an optional site can get the script twice (registered for the site, and
+// injected into tabs that were open when access was granted)
+const loaded = window as unknown as { __chatmapLoaded?: boolean };
+if (!loaded.__chatmapLoaded) {
+  loaded.__chatmapLoaded = true;
+  init();
 
-window.addEventListener("pagehide", () => {
-  if (contextWatch) clearInterval(contextWatch);
-  stopWatchingSettings?.();
-  stopWatchingNav?.();
-  unmount();
-});
+  window.addEventListener("pagehide", () => {
+    if (contextWatch) clearInterval(contextWatch);
+    stopWatchingSettings?.();
+    stopWatchingNav?.();
+    unmount();
+  });
+}

@@ -32,6 +32,18 @@ describe("getConversationId", () => {
     expect(getConversationId()).toBe(CONV);
   });
 
+  it("reads a claude conversation url", () => {
+    at("/chat/eb41ad08-69aa-4208-942f-0614a1dc35c7");
+    expect(getConversationId()).toBe("eb41ad08-69aa-4208-942f-0614a1dc35c7");
+  });
+
+  it("reads a gemini conversation url, including a second account", () => {
+    at("/app/01fe5676e8ab6c42");
+    expect(getConversationId()).toBe("01fe5676e8ab6c42");
+    at("/u/1/app/01fe5676e8ab6c42?is_sa=1");
+    expect(getConversationId()).toBe("01fe5676e8ab6c42");
+  });
+
   it("returns null on a new chat with no id", () => {
     at("/");
     expect(getConversationId()).toBeNull();
