@@ -10,6 +10,7 @@ import { Marker } from "./Marker";
 import { PreviewCard } from "./PreviewCard";
 import { BookmarkEditor } from "./BookmarkEditor";
 import { ScanOffer } from "./ScanOffer";
+import { SiteNotice } from "./SiteNotice";
 import { Tutorial } from "./Tutorial";
 import { ExportDialog } from "../export/ExportDialog";
 import { RailSearch } from "./RailSearch";
@@ -28,7 +29,13 @@ import {
 } from "../storage/bookmarks";
 import { saveSettings } from "../storage/settings";
 import { matchesKeybind, formatKeybind } from "../shared/keybinds";
-import { DESKTOP_MIN_WIDTH, HIGHLIGHT_DURATION_MS } from "../shared/constants";
+import {
+  DESKTOP_MIN_WIDTH,
+  HIGHLIGHT_DURATION_MS,
+  SITE_NOTICE_STORAGE_KEY,
+} from "../shared/constants";
+import { MSG_OFF_SITES, MSG_OPEN_SETTINGS, SITES, type SiteId } from "../shared/sites";
+import { isExtensionAlive } from "../shared/extensionContext";
 
 interface Props {
   adapter: ChatSiteAdapter;
@@ -501,6 +508,43 @@ export function Minimap({ adapter, settings }: Props) {
     markOfferDismissed,
   } = useMessageIndex(adapter, settings.chatLoadMode);
   const [showScanOffer, setShowScanOffer] = useState(false);
+  // optional sites still turned off; the chatgpt notice names them
+  const [offSites, setOffSites] = useState<SiteId[]>([]);
+
+  // on chatgpt: tell users which other sites chatmap can run on. shown on
+  // every visit while any site is still off, until "don't show again".
+  useEffect(() => {
+    if (adapter.id !== "chatgpt" || !isExtensionAlive()) return;
+    let live = true;
+    chrome.storage.local.get(SITE_NOTICE_STORAGE_KEY, (r) => {
+      if (!live || r[SITE_NOTICE_STORAGE_KEY]) return;
+      chrome.runtime.sendMessage({ type: MSG_OFF_SITES }, (off: SiteId[] | undefined) => {
+        if (live && !chrome.runtime.lastError && off?.length) setOffSites(off);
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [adapter]);
+
+  const neverShowSiteNotice = useCallback(() => {
+    setOffSites([]);
+    try {
+      chrome.storage.local.set({ [SITE_NOTICE_STORAGE_KEY]: true });
+    } catch (_) {
+      /* extension reloaded underneath us */
+    }
+  }, []);
+
+  // hides it for this page only; it comes back next visit if a site is still off
+  const turnOnSites = useCallback(() => {
+    setOffSites([]);
+    try {
+      chrome.runtime.sendMessage({ type: MSG_OPEN_SETTINGS });
+    } catch (_) {
+      /* extension reloaded underneath us */
+    }
+  }, []);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   // monotonic counter the tutorial watches to detect the quick-bookmark
@@ -1644,6 +1688,13 @@ export function Minimap({ adapter, settings }: Props) {
         <ExportDialog
           liveText={buildLiveText()}
           onClose={() => setShowExport(false)}
+        />
+      )}
+      {offSites.length > 0 && !showScanOffer && !tutorialActive && (
+        <SiteNotice
+          sites={offSites.map((id) => SITES[id].name.toLowerCase())}
+          onTurnOn={turnOnSites}
+          onNeverShow={neverShowSiteNotice}
         />
       )}
       {showScanOffer && (

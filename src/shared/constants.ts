@@ -80,3 +80,4 @@ export const DEFAULT_SETTINGS = {
 
 export const BOOKMARKS_STORAGE_KEY = "chatmap-bookmarks";
 export const MARKER_CACHE_STORAGE_KEY = "chatmap-marker-cache";
+export const SITE_NOTICE_STORAGE_KEY = "chatmap-site-notice-dismissed";
